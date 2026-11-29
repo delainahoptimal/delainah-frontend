@@ -133,6 +133,7 @@ export default function FinancingPages({ session }: { session: SessionInfo }) {
   const [selectedFarmer, setSelectedFarmer] = useState("");
 
   const canCreateApplication = permitted(session, "financing_application.create");
+  const canReadProducts = permitted(session, "financing_product.read");
   const canCreateProduct = permitted(session, "financing_product.create");
   const canUpdateProduct = permitted(session, "financing_product.update");
   const canManageProducts = canCreateProduct || canUpdateProduct;
@@ -147,7 +148,7 @@ export default function FinancingPages({ session }: { session: SessionInfo }) {
     let active = true;
     Promise.resolve().then(() => { if (active) setError(null); });
     Promise.all([
-      permitted(session, "financing_product.read") ? apiRequest<unknown>("financing/products") : Promise.resolve([]),
+      canReadProducts ? apiRequest<unknown>("financing/products") : Promise.resolve([]),
       permitted(session, "financing_application.read") ? apiRequest<unknown>("financing/applications") : Promise.resolve([]),
       canCreateApplication ? apiRequest<unknown>("farms/farms") : Promise.resolve([]),
       canSetFarmer ? apiRequest<unknown>("farmers/farmers") : Promise.resolve([]),
@@ -159,7 +160,7 @@ export default function FinancingPages({ session }: { session: SessionInfo }) {
       setFarmers(rows(farmerData));
     }).catch((reason: unknown) => { if (active) setError(reason); });
     return () => { active = false; };
-  }, [canCreateApplication, canSetFarmer, refresh, session]);
+  }, [canCreateApplication, canReadProducts, canSetFarmer, refresh, session]);
 
   useEffect(() => {
     if (!selected) return;
@@ -286,7 +287,26 @@ export default function FinancingPages({ session }: { session: SessionInfo }) {
         <label className="field-label sm:col-span-2">Terms summary<textarea className="field-control min-h-20 py-2" name="terms" defaultValue={String((editingProduct?.terms as Row | undefined)?.summary ?? "")} /></label>
         <div className="sm:col-span-2"><button disabled={busy !== "" || editingProduct && !canUpdateProduct || !editingProduct && !canCreateProduct} className="primary-button">{busy === "product-save" ? "Saving…" : editingProduct ? "Save product" : "Create product"}</button></div>
       </form>
-      {products.length > 0 && <div className="mt-5 divide-y divide-[var(--line)]">{products.map((product) => <div key={String(product.id)} className="flex flex-wrap items-center gap-3 py-3 text-xs"><span className="min-w-[180px] flex-1 font-medium">{label(product.name)} · {label(product.structure_type)}</span><span>{product.active ? "Active" : "Inactive"}</span>{canUpdateProduct && <button className="secondary-button !min-h-8" onClick={() => setEditingProduct(product)}>Edit</button>}{permitted(session, product.active ? "financing_product.deactivate" : "financing_product.activate") && <button className="secondary-button !min-h-8" disabled={busy !== ""} onClick={() => void mutate(`product-${String(product.id)}`, `financing/products/${String(product.id)}/${product.active ? "deactivate" : "activate"}`, "POST", {})}>{product.active ? "Deactivate" : "Activate"}</button>}</div>)}</div>}
+    </Panel>}
+
+    {canReadProducts && <Panel title="Financing products">
+      {products.length === 0 ? <p className="text-xs text-[var(--muted)]">No financing products have been created.</p> : <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Product</th><th>Finance structure</th><th>Maximum amount</th><th>Description and terms</th><th>Status</th><th /></tr></thead><tbody>
+        {products.map((product) => {
+          const id = String(product.id);
+          const terms = product.terms && typeof product.terms === "object" ? label((product.terms as Row).summary) : "—";
+          return <tr key={id}>
+            <td className="font-medium">{label(product.name)}</td>
+            <td>{label(product.structure_type)}</td>
+            <td>{product.max_amount ? `${label(product.max_amount)} ${label(product.currency)}` : "No limit"}</td>
+            <td className="max-w-xs whitespace-normal">{[label(product.description), terms].filter((value) => value !== "—").join(" · ") || "—"}</td>
+            <td><span className={`status-pill ${product.active ? "status-good" : "status-wait"}`}>{product.active ? "Active" : "Inactive"}</span></td>
+            <td><div className="flex flex-wrap justify-end gap-2">
+              {canUpdateProduct && <button className="secondary-button !min-h-8" onClick={() => setEditingProduct(product)}>Edit</button>}
+              {permitted(session, product.active ? "financing_product.deactivate" : "financing_product.activate") && <button className="secondary-button !min-h-8" disabled={busy !== ""} onClick={() => void mutate(`product-${id}`, `financing/products/${id}/${product.active ? "deactivate" : "activate"}`, "POST", {})}>{product.active ? "Deactivate" : "Activate"}</button>}
+            </div></td>
+          </tr>;
+        })}
+      </tbody></table></div>}
     </Panel>}
 
     {canCreateApplication && <Panel title={editingApplication ? "Update draft application" : "Apply for financing"}>

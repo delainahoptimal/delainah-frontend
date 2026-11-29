@@ -26,10 +26,109 @@ function rowString(row: Row, key: string, fallback = "—") {
 }
 
 function money(value: unknown, currency = "NGN") {
+  if (value === null || value === undefined || value === "") return "—";
   const amount = Number(value);
   return Number.isFinite(amount)
     ? new Intl.NumberFormat("en-NG", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount)
     : "—";
+}
+
+function statementRows(value: unknown): Row[] {
+  return Array.isArray(value) ? value.filter((item): item is Row => Boolean(item) && typeof item === "object") as Row[] : [];
+}
+
+function statementDate(value: unknown) {
+  if (typeof value !== "string" || !value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? rowString({ value }, "value")
+    : new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", ...(value.includes("T") ? { timeStyle: "short" as const } : {}) }).format(date);
+}
+
+function StatementDetails({ statement }: { statement: Row }) {
+  const investment = statement.investment && typeof statement.investment === "object" ? statement.investment as Row : {};
+  const project = statement.project && typeof statement.project === "object" ? statement.project as Row : {};
+  const currency = rowString(investment, "currency", "NGN");
+  const economics = investment.economic_snapshot && typeof investment.economic_snapshot === "object"
+    ? investment.economic_snapshot as Row
+    : {};
+  const transactions = statementRows(statement.transactions);
+  const settlements = statementRows(statement.settlements);
+
+  return <div className="space-y-5">
+    <section>
+      <h3 className="mb-3 text-xs font-semibold">Investment details</h3>
+      <dl className="grid gap-x-6 gap-y-4 rounded-lg bg-[#f8faf7] p-4 sm:grid-cols-2 lg:grid-cols-3">
+        {[
+          ["Reference", rowString(investment, "investment_reference")],
+          ["Investor", rowString(investment, "investor_name")],
+          ["Participation", money(investment.principal_amount, currency)],
+          ["Expected profit", money(investment.expected_return, currency)],
+          ["Actual return", money(investment.actual_return, currency)],
+          ["Fees", money(investment.fees, currency)],
+          ["Payment method", rowString(investment, "payment_method")],
+          ["Payment reference", rowString(investment, "payment_reference")],
+          ["Status", rowString(investment, "status").replaceAll("_", " ")],
+          ["Invested on", statementDate(investment.invested_at)],
+          ["Maturity date", statementDate(investment.maturity_date)],
+          ["Created on", statementDate(investment.created_at)],
+        ].map(([label, value]) => <div key={label}>
+          <dt className="detail-label">{label}</dt>
+          <dd className="detail-value">{value}</dd>
+        </div>)}
+      </dl>
+    </section>
+
+    <section>
+      <h3 className="mb-3 text-xs font-semibold">Project</h3>
+      <dl className="grid gap-4 rounded-lg border border-[var(--line)] p-4 sm:grid-cols-2">
+        <div><dt className="detail-label">Project name</dt><dd className="detail-value">{rowString(project, "title", rowString(investment, "project_title"))}</dd></div>
+        <div><dt className="detail-label">Project code</dt><dd className="detail-value">{rowString(project, "code", rowString(investment, "project_code"))}</dd></div>
+      </dl>
+    </section>
+
+    {Object.keys(economics).length > 0 && <section>
+      <h3 className="mb-3 text-xs font-semibold">Recorded economic assumptions</h3>
+      <dl className="grid gap-4 rounded-lg border border-[var(--line)] p-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div><dt className="detail-label">ROI rate snapshot</dt><dd className="detail-value">{rowString(investment, "roi_rate_snapshot")}</dd></div>
+        <div><dt className="detail-label">Economics version</dt><dd className="detail-value">{rowString(investment, "economic_version")}</dd></div>
+        {Object.entries(economics).flatMap(([group, values]) => values && typeof values === "object" && !Array.isArray(values)
+          ? Object.entries(values as Row).map(([key, value]) => <div key={`${group}-${key}`}><dt className="detail-label">{`${group} · ${key}`.replaceAll("_", " ")}</dt><dd className="detail-value">{rowString({ value }, "value")}</dd></div>)
+          : values === null || typeof values !== "object"
+            ? [<div key={group}><dt className="detail-label">{group.replaceAll("_", " ")}</dt><dd className="detail-value">{rowString({ value: values }, "value")}</dd></div>]
+            : [])}
+      </dl>
+    </section>}
+
+    <section>
+      <h3 className="mb-3 text-xs font-semibold">Payment activity</h3>
+      {transactions.length === 0 ? <p className="rounded-lg bg-[#f8faf7] p-4 text-xs text-[var(--muted)]">No payment transactions are recorded.</p> : <div className="overflow-x-auto rounded-lg border border-[var(--line)]">
+        <table className="data-table"><thead><tr><th>Reference</th><th>Provider</th><th>Amount</th><th>Status</th><th>Created</th><th>Completed</th></tr></thead><tbody>
+          {transactions.map((transaction, index) => <tr key={rowString(transaction, "payment_reference", String(index))}>
+            <td className="mono">{rowString(transaction, "payment_reference")}</td><td>{rowString(transaction, "provider")}</td>
+            <td>{money(transaction.amount, rowString(transaction, "currency", currency))}</td><td><StatePill value={transaction.status} /></td>
+            <td>{statementDate(transaction.created_at)}</td><td>{statementDate(transaction.completed_at)}</td>
+          </tr>)}
+        </tbody></table>
+      </div>}
+    </section>
+
+    <section>
+      <h3 className="mb-3 text-xs font-semibold">Settlements</h3>
+      {settlements.length === 0 ? <p className="rounded-lg bg-[#f8faf7] p-4 text-xs text-[var(--muted)]">No settlements have been recorded.</p> : <div className="overflow-x-auto rounded-lg border border-[var(--line)]">
+        <table className="data-table"><thead><tr><th>Reference</th><th>Principal</th><th>Profit</th><th>Fees</th><th>Total</th><th>Status</th><th>Settled on</th></tr></thead><tbody>
+          {settlements.map((settlement, index) => <tr key={rowString(settlement, "reference", String(index))}>
+            <td className="mono">{rowString(settlement, "reference")}</td>
+            <td>{money(settlement.principal, rowString(settlement, "currency", currency))}</td>
+            <td>{money(settlement.profit, rowString(settlement, "currency", currency))}</td>
+            <td>{money(settlement.fees, rowString(settlement, "currency", currency))}</td>
+            <td className="font-semibold">{money(settlement.total, rowString(settlement, "currency", currency))}</td>
+            <td><StatePill value={settlement.status} /></td><td>{statementDate(settlement.settled_at)}</td>
+          </tr>)}
+        </tbody></table>
+      </div>}
+    </section>
+  </div>;
 }
 
 function Panel({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
@@ -858,7 +957,7 @@ function InvestmentsPage({ session, onToast }: Props) {
     <Panel title="Investments">{investments.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Reference</th><th>Project</th><th>Participation</th><th>Expected profit</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>{investments.map((row) => {
       const id = rowString(row, "id");
       const status = rowString(row, "status");
-      return <tr key={id}><td className="mono">{rowString(row, "investment_reference")}</td><td>{rowString(row, "project_title")}</td><td>{money(row.principal_amount, rowString(row, "currency", "NGN"))}</td><td>{money(row.expected_return, rowString(row, "currency", "NGN"))}</td><td>{rowString(row, "payment_method")}<br /><span className="text-[10px] text-[var(--muted)]">{rowString(row, "payment_reference")}</span></td><td><StatePill value={status} /></td><td><div className="flex flex-wrap gap-1">
+      return <tr key={id}><td className="mono"><Link className="font-semibold text-[var(--leaf)] hover:underline" href={`/investments/${id}`}>{rowString(row, "investment_reference")}</Link></td><td>{rowString(row, "project_title")}</td><td>{money(row.principal_amount, rowString(row, "currency", "NGN"))}</td><td>{money(row.expected_return, rowString(row, "currency", "NGN"))}</td><td>{rowString(row, "payment_method")}<br /><span className="text-[10px] text-[var(--muted)]">{rowString(row, "payment_reference")}</span></td><td><StatePill value={status} /></td><td><div className="flex flex-wrap gap-1">
         <button className="secondary-button px-2 py-1 text-[10px]" onClick={() => void openStatement(id)}>Statement</button>
         {can(session, "investment.roi.read") && <Link className="secondary-button px-2 py-1 text-[10px]" href={`/investments/${id}/roi`}>ROI</Link>}
         {status === "PENDING" && row.payment_method === "PAYSTACK" && <button className="secondary-button px-2 py-1 text-[10px]" disabled={busyId === id} onClick={() => void verifyPayment(id)}>Verify Paystack payment</button>}
@@ -866,7 +965,99 @@ function InvestmentsPage({ session, onToast }: Props) {
         {can(session, "investment.approve") && status === "CONFIRMED" && <button className="secondary-button px-2 py-1 text-[10px]" disabled={busyId === id} onClick={() => void action(id, "approve")}>Approve</button>}
       </div></td></tr>;
     })}</tbody></table></div> : <p className="text-xs text-[var(--muted)]">No investment activity is available.</p>}</Panel>
-    {statement && <Panel title="Statement"><pre className="overflow-x-auto whitespace-pre-wrap text-[11px] leading-5">{JSON.stringify(statement, null, 2)}</pre></Panel>}
+    {statement && <Panel title="Investment statement"><StatementDetails statement={statement} /></Panel>}
+  </>;
+}
+
+function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) {
+  const [investment, setInvestment] = useState<Row | null>(null);
+  const [statement, setStatement] = useState<Row | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const canConfirm = can(session, "investment.confirm");
+  const canApprove = can(session, "investment.approve");
+
+  const load = useCallback(async () => {
+    const [investmentData, statementData] = await Promise.all([
+      apiRequest<Row>(`investments/investments/${id}`),
+      apiRequest<Row>(`investments/investments/${id}/statement`),
+    ]);
+    setInvestment(investmentData);
+    setStatement(statementData);
+  }, [id]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(async () => {
+      try {
+        await load();
+        if (active) setError(null);
+      } catch (reason) {
+        if (active) setError(reason);
+      }
+    });
+    return () => { active = false; };
+  }, [load]);
+
+  async function runAction(action: "confirm" | "approve", body: Row = {}) {
+    if (!investment) return;
+    if (action === "confirm" && body.decision === "REJECT"
+      && !window.confirm("Reject this payment? The investment will be marked as rejected.")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiRequest<Row>(`investments/investments/${id}/${action}`, { method: "POST", body });
+      setInvestment(updated);
+      await load();
+      onToast(action === "approve"
+        ? "Investment approved. Its verified amount is included in project funding raised."
+        : body.decision === "REJECT" ? "Investment payment rejected." : "Investment payment verified.");
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyPaystackPayment() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiRequest<Row>(`investments/investments/${id}/verify-payment`, { method: "POST", body: {} });
+      const updated = result.investment && typeof result.investment === "object" ? result.investment as Row : null;
+      if (updated) setInvestment(updated);
+      await load();
+      onToast(`Paystack check completed. Investment status: ${rowString(updated ?? {}, "status")}.`);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const status = rowString(investment ?? {}, "status");
+  const paymentMethod = rowString(investment ?? {}, "payment_method");
+
+  return <>
+    <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<Link className="secondary-button" href="/investments">Back to investments</Link>} />
+    <Feedback error={error} />
+    {!investment && !error && <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Loading investment details…</p></Panel>}
+    {investment && <>
+      {(canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER"
+        || canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK"
+        || canApprove && status === "CONFIRMED") && <Panel title="Payment and approval">
+        <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Confirm payment before approving the investment. Verified and approved investment amounts are reflected in the project funding raised total.</p>
+        <div className="flex flex-wrap gap-2">
+          {canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER" && <>
+            <button className="primary-button" disabled={busy} onClick={() => void runAction("confirm", { decision: "VERIFY" })}>{busy ? "Updating…" : "Verify payment"}</button>
+            <button className="danger-button" disabled={busy} onClick={() => void runAction("confirm", { decision: "REJECT" })}>Reject payment</button>
+          </>}
+          {canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK" && <button className="primary-button" disabled={busy} onClick={() => void verifyPaystackPayment()}>{busy ? "Checking…" : "Verify Paystack payment"}</button>}
+          {canApprove && status === "CONFIRMED" && <button className="primary-button" disabled={busy} onClick={() => void runAction("approve")}>{busy ? "Approving…" : "Approve investment"}</button>}
+        </div>
+      </Panel>}
+      {statement ? <Panel title="Investment statement"><StatementDetails statement={statement} /></Panel> : <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Statement details are not available.</p></Panel>}
+    </>}
   </>;
 }
 
@@ -1053,6 +1244,7 @@ export default function InvestmentPages(props: Props) {
   if (section === "investments") {
     if (segments[1] === "paystack-return") return <PaystackReturnPage />;
     if (segments[2] === "roi" && segments[1]) return <ROIPage id={segments[1]} />;
+    if (segments[1]) return <InvestmentDetailPage {...props} id={segments[1]} />;
     return <InvestmentsPage {...props} />;
   }
   if (section === "withdrawals") return <WithdrawalsPage {...props} />;
