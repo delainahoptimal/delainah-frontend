@@ -106,6 +106,132 @@ function SelectField({ name, label: fieldLabel, rows, required = false, includeB
   return <label className="field-label">{fieldLabel}<select className="field-control" name={name} required={required} {...(value === undefined ? { defaultValue: "" } : { value })} onChange={onChange ? (event) => onChange(event.target.value, rows.find((row) => String(row.id) === event.target.value)) : undefined}><>{includeBlank && <option value="">Select…</option>}{rows.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name ?? row.service_name ?? row.farm_name ?? row.asset_code ?? row.offer_reference ?? row.id)}</option>)}</></select></label>;
 }
 
+const procurementBuyerTypes = [
+  { value: "INTERNAL_PROCESSING", label: "Internal processing" },
+  { value: "AGGREGATOR", label: "Aggregator" },
+  { value: "PROCESSOR", label: "Processor" },
+  { value: "WHOLESALER", label: "Wholesaler" },
+  { value: "RETAILER", label: "Retailer" },
+  { value: "EXPORTER", label: "Exporter" },
+  { value: "INSTITUTIONAL_BUYER", label: "Institutional buyer" },
+  { value: "OTHER", label: "Other" },
+];
+
+function ServiceRequestLocationFields({ initialLocation = "", farm }: { initialLocation?: string; farm?: Row | null }) {
+  const [states, setStates] = useState<Row[]>([]);
+  const [lgas, setLgas] = useState<Row[]>([]);
+  const [wards, setWards] = useState<Row[]>([]);
+  const [communities, setCommunities] = useState<Row[]>([]);
+  const [stateId, setStateId] = useState("");
+  const [lgaId, setLgaId] = useState("");
+  const [wardId, setWardId] = useState("");
+  const [communityId, setCommunityId] = useState("");
+  const [accessNotes, setAccessNotes] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function initializeLocation() {
+      try {
+        const availableStates = getRows(await apiRequest<unknown>("geography/states"));
+        const unmatched = (initialLocation || farmLocationText(farm ?? undefined))
+          .split(",").map((part) => part.trim()).filter(Boolean);
+        const takeMatch = (options: Row[], preferredId: unknown, preferredName: unknown) => {
+          const byId = preferredId ? options.find((option) => String(option.id) === String(preferredId)) : undefined;
+          const byName = preferredName ? options.find((option) => String(option.name).toLocaleLowerCase() === String(preferredName).toLocaleLowerCase()) : undefined;
+          const match = byId ?? byName ?? options.find((option) => unmatched.some((part) => part.toLocaleLowerCase() === String(option.name).toLocaleLowerCase()));
+          if (match) {
+            const index = unmatched.findIndex((part) => part.toLocaleLowerCase() === String(match.name).toLocaleLowerCase());
+            if (index >= 0) unmatched.splice(index, 1);
+          }
+          return match;
+        };
+        const selectedState = takeMatch(availableStates, farm?.state_id, farm?.state_name);
+        let availableLgas: Row[] = [];
+        let availableWards: Row[] = [];
+        let availableCommunities: Row[] = [];
+        let selectedLga: Row | undefined;
+        let selectedWard: Row | undefined;
+        let selectedCommunity: Row | undefined;
+        if (selectedState) {
+          availableLgas = getRows(await apiRequest<unknown>(`geography/states/${String(selectedState.id)}/lgas`));
+          selectedLga = takeMatch(availableLgas, farm?.lga_id, farm?.lga_name);
+        }
+        if (selectedLga) {
+          availableWards = getRows(await apiRequest<unknown>(`geography/lgas/${String(selectedLga.id)}/wards`));
+          selectedWard = takeMatch(availableWards, farm?.ward_id, farm?.ward_name);
+        }
+        if (selectedWard) {
+          availableCommunities = getRows(await apiRequest<unknown>(`geography/wards/${String(selectedWard.id)}/communities`));
+          selectedCommunity = takeMatch(availableCommunities, farm?.community_id, farm?.community_name);
+        }
+        if (active) {
+          setStates(availableStates);
+          setLgas(availableLgas);
+          setWards(availableWards);
+          setCommunities(availableCommunities);
+          setStateId(selectedState ? String(selectedState.id) : "");
+          setLgaId(selectedLga ? String(selectedLga.id) : "");
+          setWardId(selectedWard ? String(selectedWard.id) : "");
+          setCommunityId(selectedCommunity ? String(selectedCommunity.id) : "");
+          setAccessNotes(unmatched.join(", "));
+          setReady(true);
+          setError(null);
+        }
+      } catch (reason) {
+        if (active) { setError(reason); setReady(true); }
+      }
+    }
+    void initializeLocation();
+    return () => { active = false; };
+  }, [farm, initialLocation]);
+
+  useEffect(() => {
+    if (!stateId) return;
+    let active = true;
+    apiRequest<unknown>(`geography/states/${stateId}/lgas`)
+      .then((payload) => { if (active) setLgas(getRows(payload)); })
+      .catch((reason: unknown) => { if (active) setError(reason); });
+    return () => { active = false; };
+  }, [stateId]);
+  useEffect(() => {
+    if (!lgaId) return;
+    let active = true;
+    apiRequest<unknown>(`geography/lgas/${lgaId}/wards`)
+      .then((payload) => { if (active) setWards(getRows(payload)); })
+      .catch((reason: unknown) => { if (active) setError(reason); });
+    return () => { active = false; };
+  }, [lgaId]);
+  useEffect(() => {
+    if (!wardId) return;
+    let active = true;
+    apiRequest<unknown>(`geography/wards/${wardId}/communities`)
+      .then((payload) => { if (active) setCommunities(getRows(payload)); })
+      .catch((reason: unknown) => { if (active) setError(reason); });
+    return () => { active = false; };
+  }, [wardId]);
+
+  const selectedLocation = [
+    communities.find((row) => String(row.id) === communityId)?.name,
+    wards.find((row) => String(row.id) === wardId)?.name,
+    lgas.find((row) => String(row.id) === lgaId)?.name,
+    states.find((row) => String(row.id) === stateId)?.name,
+    accessNotes.trim(),
+  ].filter((part): part is string => typeof part === "string" && Boolean(part)).join(", ");
+  const location = ready ? selectedLocation : initialLocation || farmLocationText(farm ?? undefined);
+
+  return <div className="grid gap-4 sm:grid-cols-2 xl:col-span-3 xl:grid-cols-3">
+    <label className="field-label">State<select className="field-control" value={stateId} onChange={(event) => { setStateId(event.target.value); setLgaId(""); setWardId(""); setCommunityId(""); setLgas([]); setWards([]); setCommunities([]); }}><option value="">Select state…</option>{states.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
+    <label className="field-label">LGA<select className="field-control" value={lgaId} disabled={!stateId} onChange={(event) => { setLgaId(event.target.value); setWardId(""); setCommunityId(""); setWards([]); setCommunities([]); }}><option value="">Select LGA…</option>{lgas.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
+    <label className="field-label">Ward<select className="field-control" value={wardId} disabled={!lgaId} onChange={(event) => { setWardId(event.target.value); setCommunityId(""); setCommunities([]); }}><option value="">Select ward…</option>{wards.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
+    <label className="field-label">Community (optional)<select className="field-control" value={communityId} disabled={!wardId} onChange={(event) => setCommunityId(event.target.value)}><option value="">Select community…</option>{communities.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
+    <TextField name="location_access_notes" label="Location or access notes (optional)" value={accessNotes} onChange={setAccessNotes} />
+    <input type="hidden" name="location" value={location} />
+    {Boolean(error) && <p role="alert" className="field-hint text-[#a34e3d] sm:col-span-2 xl:col-span-3">Could not load location choices: {errorMessage(error)}</p>}
+  </div>;
+}
+
 function SectionCard({ title, description, children, actions }: { title: string; description?: string; children: ReactNode; actions?: ReactNode }) {
   return <section className="surface-panel mb-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-5 py-4"><div><h2 className="text-sm font-semibold">{title}</h2>{description && <p className="mt-1 text-[11px] leading-5 text-[var(--muted)]">{description}</p>}</div>{actions}</div>{children}</section>;
 }
@@ -352,13 +478,13 @@ function ServiceRequestsPage({ session, onToast }: { session: SessionInfo; onToa
   const canRead = permitted(session, "service_request.read");
   const canCreate = permitted(session, "service_request.create");
   const canManageServices = permitted(session, "service.manage") || isSuperAdmin(session);
-  const isAdmin = session.user.user_type === "ADMIN" || session.roles.some((role) => role.code === "ADMIN");
+  const isAdmin = isSuperAdmin(session) || session.user.user_type === "ADMIN" || session.roles.some((role) => role.code === "ADMIN");
   const canVerifyPayments = permitted(session, "service_payment.verify");
   const fieldOfficer = isFieldOfficer(session);
   const [selectedFarmerId, setSelectedFarmerId] = useState("");
   const [selectedFarmId, setSelectedFarmId] = useState("");
   const [farmAcreage, setFarmAcreage] = useState("");
-  const [farmLocation, setFarmLocation] = useState("");
+  const [selectedFarm, setSelectedFarm] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -389,12 +515,13 @@ function ServiceRequestsPage({ session, onToast }: { session: SessionInfo; onToa
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const body = Object.fromEntries([...form.entries()].filter(([, value]) => String(value).trim() !== ""));
+    delete body.location_access_notes;
     if (session.user.user_type === "FARMER") delete body.farmer;
     if (fieldOfficer) body.submit = "true";
     try {
       const result = await apiRequest<Row>("service-requests/service-requests", { method: "POST", body });
       setSuccess(`Service request ${String(result.request_reference ?? "")} created.`);
-      formElement.reset(); setSelectedFarmerId(""); setSelectedFarmId(""); setFarmAcreage(""); setFarmLocation(""); await load(); onToast("Service request created.");
+      formElement.reset(); setSelectedFarmerId(""); setSelectedFarmId(""); setFarmAcreage(""); setSelectedFarm(null); await load(); onToast("Service request created.");
     } catch (reason) { setError(reason); }
     finally { setBusy(false); }
   }
@@ -479,20 +606,20 @@ function ServiceRequestsPage({ session, onToast }: { session: SessionInfo; onToa
     {canCreate && <SectionCard title="Create a service request" description="Farmers can request service for their own farm. Field Officers must select the assigned farmer.">
       {success && <Notice error={null} success={success} />}
       <form onSubmit={createRequest} className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
-            {session.user.user_type !== "FARMER" && <label className="field-label">Farmer{fieldOfficer ? "" : " (optional for customer requests)"}<select className="field-control" name="farmer" required={fieldOfficer} value={selectedFarmerId} onChange={(event) => { setSelectedFarmerId(event.target.value); setSelectedFarmId(""); setFarmAcreage(""); setFarmLocation(""); }}><option value="">{fieldOfficer ? "Select an assigned farmer…" : "Customer without farmer profile…"}</option>{farmers.map((farmer) => <option key={String(farmer.id)} value={String(farmer.id)}>{`${farmer.farmer_number ?? farmer.provisional_reference ?? "Farmer"} · ${[farmer.first_name, farmer.last_name].filter(Boolean).map(String).join(" ") || String(farmer.email ?? "—")}`}</option>)}</select></label>}
+            {session.user.user_type !== "FARMER" && <label className="field-label">Farmer{fieldOfficer ? "" : " (optional for customer requests)"}<select className="field-control" name="farmer" required={fieldOfficer} value={selectedFarmerId} onChange={(event) => { setSelectedFarmerId(event.target.value); setSelectedFarmId(""); setFarmAcreage(""); setSelectedFarm(null); }}><option value="">{fieldOfficer ? "Select an assigned farmer…" : "Customer without farmer profile…"}</option>{farmers.map((farmer) => <option key={String(farmer.id)} value={String(farmer.id)}>{`${farmer.farmer_number ?? farmer.provisional_reference ?? "Farmer"} · ${[farmer.first_name, farmer.last_name].filter(Boolean).map(String).join(" ") || String(farmer.email ?? "—")}`}</option>)}</select></label>}
             {!fieldOfficer && session.user.user_type !== "FARMER" && <TextField name="customer_name" label="Customer name" hint="Required when no farmer profile is selected." />}
             {!fieldOfficer && session.user.user_type !== "FARMER" && <TextField name="customer_phone" label="Customer phone" hint="Required when no farmer profile is selected." />}
             <SelectField name="farm" label={fieldOfficer ? "Farm" : "Farm (optional for customer requests)"} rows={farms.filter((farm) => !fieldOfficer || !selectedFarmerId || String(farm.farmer_id) === selectedFarmerId)} required={fieldOfficer} value={selectedFarmId} onChange={(value, farm) => {
               setSelectedFarmId(value);
+              setSelectedFarm(farm ?? null);
               setFarmAcreage(farmSizeInAcres(farm));
-              setFarmLocation(farmLocationText(farm));
             }} />
         <SelectField name="service" label="Service" rows={services} required />
         <SelectField name="crop" label="Crop (optional)" rows={crops} />
         <SelectField name="season" label="Season (optional)" rows={seasons} />
         <TextField name="requested_acreage" label="Requested acreage" type="number" hint="Prefilled from the farm size in hectares, converted to acres; adjust to the service area." value={farmAcreage} onChange={setFarmAcreage} />
         <TextField name="requested_date" label="Requested date" type="date" />
-        <TextField name="location" label="Location or access notes" value={farmLocation} onChange={setFarmLocation} />
+        <ServiceRequestLocationFields key={selectedFarmId || "no-selected-farm"} initialLocation={farmLocationText(selectedFarm ?? undefined)} farm={selectedFarm} />
         <label className="field-label sm:col-span-2 xl:col-span-3">Additional notes<textarea className="field-control h-20 py-2" name="notes" /></label>
         <div className="sm:col-span-2 xl:col-span-3"><button disabled={busy} className="primary-button"><Plus size={14} />{busy ? "Creating…" : "Create request"}</button></div>
       </form>
@@ -505,6 +632,8 @@ function ServiceRequestDetail({ id, session, onToast }: { id: string; session: S
   const [history, setHistory] = useState<Row[]>([]);
   const [machinery, setMachinery] = useState<Row[]>([]);
   const [operators, setOperators] = useState<Row[]>([]);
+  const [crops, setCrops] = useState<Row[]>([]);
+  const [seasons, setSeasons] = useState<Row[]>([]);
   const [documentTypes, setDocumentTypes] = useState<Row[]>([]);
   const [evidenceDocumentId, setEvidenceDocumentId] = useState("");
   const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
@@ -521,6 +650,14 @@ function ServiceRequestDetail({ id, session, onToast }: { id: string; session: S
     try {
       const data = await apiRequest<Row>(`service-requests/service-requests/${id}`);
       setRequest(data);
+      if (permitted(session, "service_request.update")) {
+        const [cropData, seasonData] = await Promise.all([
+          permitted(session, "crop.read") ? apiRequest<unknown>("crops/crops") : Promise.resolve([]),
+          permitted(session, "season.read") ? apiRequest<unknown>("seasons") : Promise.resolve([]),
+        ]);
+        setCrops(getRows(cropData));
+        setSeasons(getRows(seasonData));
+      }
       if (canReadPaymentDocumentTypes) {
         setDocumentTypes(getRows(await apiRequest<unknown>("document-types")));
       }
@@ -538,7 +675,7 @@ function ServiceRequestDetail({ id, session, onToast }: { id: string; session: S
       }
     } catch (reason) { setError(reason); }
     finally { setLoading(false); }
-  }, [id, canReadHistory, canAssignMachinery, canReadPaymentDocumentTypes]);
+  }, [id, canReadHistory, canAssignMachinery, canReadPaymentDocumentTypes, session]);
   useEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, 0);
     return () => window.clearTimeout(timer);
@@ -554,8 +691,20 @@ function ServiceRequestDetail({ id, session, onToast }: { id: string; session: S
   }
   async function update(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(null);
-    const form = Object.fromEntries([...new FormData(event.currentTarget).entries()].filter(([, value]) => String(value).trim() !== ""));
-    try { await apiRequest(`service-requests/service-requests/${id}`, { method: "PATCH", body: form }); onToast("Service request updated."); await load(); }
+    const form = new FormData(event.currentTarget);
+    const optionalValue = (name: string) => {
+      const value = String(form.get(name) ?? "").trim();
+      return value || null;
+    };
+    const body = {
+      requested_date: optionalValue("requested_date"),
+      requested_acreage: optionalValue("requested_acreage"),
+      crop: optionalValue("crop"),
+      season: optionalValue("season"),
+      location: String(form.get("location") ?? "").trim(),
+      notes: String(form.get("notes") ?? "").trim(),
+    };
+    try { await apiRequest(`service-requests/service-requests/${id}`, { method: "PATCH", body }); onToast("Service request updated."); await load(); }
     catch (reason) { setError(reason); }
     finally { setBusy(false); }
   }
@@ -636,7 +785,15 @@ function ServiceRequestDetail({ id, session, onToast }: { id: string; session: S
     <Link href="/service-requests" className="back-link"><ArrowLeft size={14} /> Back to service requests</Link>
     <PageTitle eyebrow="Services / Request details" title={String(request.request_reference ?? "Service request")} description={`${String(request.service_name ?? "Farm service")} · ${titleCase(status)}`} actions={<span className={`status-pill ${status === "COMPLETED" ? "status-good" : "status-wait"}`}>{titleCase(status)}</span>} />
     <Notice error={error} success="" />
-    {can("service_request.update") && ["DRAFT", "REQUESTED"].includes(status) && <SectionCard title="Update request details"><form onSubmit={update} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3"><TextField name="requested_date" label="Requested date" type="date" /><TextField name="requested_acreage" label="Requested acreage" type="number" /><TextField name="crop" label="Crop ID (optional)" hint="Leave blank to keep unchanged." /><TextField name="season" label="Season ID (optional)" hint="Leave blank to keep unchanged." /><TextField name="location" label="Location or access notes" /><TextField name="notes" label="Notes" /><div className="sm:col-span-2 lg:col-span-3"><button disabled={busy} className="secondary-button">Save request changes</button></div></form></SectionCard>}
+    {can("service_request.update") && ["DRAFT", "REQUESTED"].includes(status) && <SectionCard title="Update request details"><form key={`${String(request.id)}-${String(request.updated_at ?? "")}`} onSubmit={update} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+      <TextField name="requested_date" label="Requested date" type="date" defaultValue={String(request.requested_date ?? "")} />
+      <TextField name="requested_acreage" label="Requested acreage" type="number" defaultValue={String(request.requested_acreage ?? "")} />
+      <label className="field-label">Crop (optional)<select className="field-control" name="crop" defaultValue={String(request.crop ?? "")}><option value="">No crop selected</option>{crops.map((crop) => <option key={String(crop.id)} value={String(crop.id)}>{String(crop.name ?? crop.crop_name ?? "Crop")}</option>)}</select></label>
+      <label className="field-label">Season (optional)<select className="field-control" name="season" defaultValue={String(request.season ?? "")}><option value="">No season selected</option>{seasons.map((season) => <option key={String(season.id)} value={String(season.id)}>{`${String(season.name ?? "Season")}${season.year ? ` · ${String(season.year)}` : ""}`}</option>)}</select></label>
+      <ServiceRequestLocationFields initialLocation={String(request.location ?? "")} />
+      <TextField name="notes" label="Notes" defaultValue={String(request.notes ?? "")} />
+      <div className="sm:col-span-2 lg:col-span-3"><button disabled={busy} className="secondary-button">Save request changes</button></div>
+    </form></SectionCard>}
     <SectionCard title="Request details" actions={<button className="icon-button" onClick={() => void load()} aria-label="Refresh request"><RefreshCw size={14} /></button>}>
       <dl className="grid gap-5 p-5 sm:grid-cols-2 lg:grid-cols-3">{[
         ["Farmer / customer", request.farmer_name], ["Farm", request.farm_name], ["Service", request.service_name], ["Crop", request.crop_name], ["Season", request.season_name],
@@ -1002,7 +1159,7 @@ function ProcurementPage({ session, onToast }: { session: SessionInfo; onToast: 
     <Notice error={error} success={success} />
     {canRead && <SectionCard title="Procurement orders" actions={<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3"><label className="field-label">Status<select className="field-control" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="">All statuses</option>{["DRAFT", "CONFIRMED", "PROCESSING", "COMPLETED"].map((item) => <option key={item} value={item}>{titleCase(item)}</option>)}</select></label><label className="field-label">Search<input className="field-control" value={searchFilter} onChange={(event) => setSearchFilter(event.target.value)} placeholder="Order, buyer, or listing" /></label><label className="field-label">Crop<select className="field-control" value={cropFilter} onChange={(event) => setCropFilter(event.target.value)} disabled={!canReadCrops}><option value="">All crops</option>{crops.map((crop) => <option key={String(crop.id)} value={String(crop.id)}>{String(crop.name ?? crop.crop_name ?? "Crop")}</option>)}</select></label><label className="field-label">Season<select className="field-control" value={seasonFilter} onChange={(event) => setSeasonFilter(event.target.value)} disabled={!canReadSeasons}><option value="">All seasons</option>{seasons.map((season) => <option key={String(season.id)} value={String(season.id)}>{`${String(season.name ?? "Season")}${season.year ? ` · ${String(season.year)}` : ""}`}</option>)}</select></label><label className="field-label">Farmer<select className="field-control" value={farmerFilter} onChange={(event) => setFarmerFilter(event.target.value)} disabled={!canReadFarmers}><option value="">All farmers</option>{farmers.map((farmer) => <option key={String(farmer.id)} value={String(farmer.id)}>{`${farmer.farmer_number ?? farmer.provisional_reference ?? "Farmer"} · ${[farmer.first_name, farmer.last_name].filter(Boolean).map(String).join(" ") || String(farmer.email ?? "")}`}</option>)}</select></label></div>}>{loading ? <Loading /> : <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Order</th><th>Buyer</th><th>Type</th><th>Items</th><th>Total</th><th>Status</th><th>Settlements</th></tr></thead><tbody>{orders.map((order) => <tr key={String(order.id)}><td><Link className="font-semibold text-[var(--leaf)] hover:underline" href={`/procurement/${String(order.id)}`}>{label(order.order_reference)}</Link></td><td>{label(order.buyer_name)}</td><td>{titleCase(order.buyer_type)}</td><td>{Array.isArray(order.items) ? order.items.length : 0}</td><td>{cash(order.total_amount)}</td><td><span className="status-pill status-wait">{titleCase(order.status)}</span></td><td>{Array.isArray(order.settlements) ? order.settlements.map((item) => `${cash((item as Row).amount)} · ${titleCase((item as Row).payment_status)}`).join(", ") || "—" : "—"}</td></tr>)}</tbody></table>{!orders.length && <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">No procurement orders found.</p>}</div>}</SectionCard>}
     {canCreate && <SectionCard title="Create procurement order" description="Choose an accepted and published produce listing to add to a draft order.">
-      <form onSubmit={create} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3"><label className="field-label">Buyer name<input className="field-control" name="buyer_name" list="operations-buyers" required /><datalist id="operations-buyers">{buyers.map((buyer, index) => <option key={`${String(buyer.buyer_name)}-${index}`} value={String(buyer.buyer_name)} />)}</datalist></label><TextField name="buyer_type" label="Buyer type" hint="For example INTERNAL_PROCESSING." />
+      <form onSubmit={create} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3"><label className="field-label">Buyer name<input className="field-control" name="buyer_name" list="operations-buyers" required /><datalist id="operations-buyers">{buyers.map((buyer, index) => <option key={`${String(buyer.buyer_name)}-${index}`} value={String(buyer.buyer_name)} />)}</datalist></label><label className="field-label">Buyer type<select className="field-control" name="buyer_type" defaultValue="INTERNAL_PROCESSING" required>{procurementBuyerTypes.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label>
         <div className="sm:col-span-2 lg:col-span-3"><h3 className="mb-3 text-xs font-semibold">Produce items</h3><div className="space-y-3">{orderLines.map((index) => <div key={index} className="grid items-end gap-3 rounded-lg border border-[var(--line)] p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_1fr_1fr_auto]"><SelectField name={`produce_offer_${index}`} label="Published produce" rows={offers} required /><TextField name={`quantity_${index}`} label="Quantity" type="number" required /><TextField name={`unit_price_${index}`} label="Unit price (NGN)" type="number" required />{orderLines.length > 1 && <button type="button" className="secondary-button" onClick={() => setOrderLines((current) => current.filter((value) => value !== index))}>Remove</button>}</div>)}</div><button type="button" className="secondary-button mt-3" onClick={() => { setOrderLines((current) => [...current, nextOrderLine]); setNextOrderLine((current) => current + 1); }}><Plus size={13} /> Add produce item</button></div>
         <div className="sm:col-span-2 lg:col-span-3"><button disabled={busy} className="primary-button"><Plus size={14} /> Create draft order</button></div></form>
     </SectionCard>}
@@ -1110,11 +1267,12 @@ function ProcurementDetail({ id, session, onToast }: { id: string; session: Sess
   if (!order) return <><Link href="/procurement" className="back-link"><ArrowLeft size={14} /> Back to procurement</Link><Notice error={error} success="" /></>;
   const items = Array.isArray(order.items) ? order.items as Row[] : [];
   const orderSettlements = Array.isArray(order.settlements) ? order.settlements as Row[] : [];
+  const buyerType = String(order.buyer_type ?? "");
   return <>
     <Link href="/procurement" className="back-link"><ArrowLeft size={14} /> Back to procurement</Link>
     <PageTitle eyebrow="Procurement / Order details" title={String(order.order_reference)} description={`${String(order.buyer_name)} · ${titleCase(order.status)}`} actions={<span className="status-pill status-wait">{titleCase(order.status)}</span>} />
     <Notice error={error} success="" />
-    {order.status === "DRAFT" && permitted(session, "procurement.update") && <SectionCard title="Update draft order"><form onSubmit={updateOrder} className="grid gap-4 p-5 sm:grid-cols-2"><TextField name="buyer_name" label="Buyer name" defaultValue={String(order.buyer_name ?? "")} /><TextField name="buyer_type" label="Buyer type" defaultValue={String(order.buyer_type ?? "")} /><div className="sm:col-span-2"><button disabled={busy} className="secondary-button">Save order details</button></div></form></SectionCard>}
+    {order.status === "DRAFT" && permitted(session, "procurement.update") && <SectionCard title="Update draft order"><form onSubmit={updateOrder} className="grid gap-4 p-5 sm:grid-cols-2"><TextField name="buyer_name" label="Buyer name" defaultValue={String(order.buyer_name ?? "")} /><label className="field-label">Buyer type<select className="field-control" name="buyer_type" defaultValue={buyerType} required>{!procurementBuyerTypes.some((type) => type.value === buyerType) && buyerType && <option value={buyerType}>{titleCase(buyerType)}</option>}{procurementBuyerTypes.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</select></label><div className="sm:col-span-2"><button disabled={busy} className="secondary-button">Save order details</button></div></form></SectionCard>}
     <SectionCard title="Order summary"><dl className="grid gap-5 p-5 sm:grid-cols-2 lg:grid-cols-4">{[["Buyer", order.buyer_name], ["Buyer type", titleCase(order.buyer_type)], ["Total", cash(order.total_amount)], ["Created", order.created_at], ["Confirmed", order.confirmed_at]].map(([key, value]) => <div key={String(key)}><dt className="detail-label">{String(key)}</dt><dd className="detail-value">{label(value)}</dd></div>)}</dl></SectionCard>
     <SectionCard title="Produce items and traceability"><div className="space-y-5 p-5">{items.map((item) => { const collections = Array.isArray(item.collections) ? item.collections as Row[] : []; return <article key={String(item.id)} className="rounded-lg border border-[var(--line)] p-4"><dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[["Crop", item.crop_name], ["Farmer", item.farmer_name], ["Farm", item.farm_name], ["Season", item.season_name], ["Quantity", `${String(item.quantity)} ${String(item.unit ?? "")}`], ["Unit price", cash(item.unit_price)], ["Total", cash(item.total_amount)], ["Status", titleCase(item.status)]].map(([key, value]) => <div key={String(key)}><dt className="detail-label">{String(key)}</dt><dd className="detail-value">{label(value)}</dd></div>)}</dl>{collections.length > 0 && <div className="mt-4 space-y-3"><h3 className="text-xs font-semibold">Collection and weighing records</h3>{collections.map((collection) => <div key={String(collection.id)} className="rounded-md bg-[var(--surface-soft)] p-3"><p className="text-xs">{titleCase(collection.delivery_method)} · {String(collection.quantity_collected)} collected · {label(collection.collection_date)} · {titleCase(collection.status)}</p><p className="mt-1 text-[11px] text-[var(--muted)]">{label(collection.location)} {label(collection.notes)}</p>{Array.isArray(collection.weighings) && (collection.weighings as Row[]).map((weighing) => <p key={String(weighing.id)} className="mt-2 text-xs">Net weighed: {String(weighing.net_weight)} {String(weighing.unit)} · {label(weighing.weighed_by_name)}</p>)}{permitted(session, "procurement.weigh") && ["CONFIRMED", "PROCESSING"].includes(String(order.status)) && <form onSubmit={(event) => void recordWeighing(String(collection.id), event)} className="mt-3 grid gap-2 sm:grid-cols-4"><TextField name="gross_weight" label="Gross weight" type="number" required /><TextField name="tare_weight" label="Tare weight" type="number" required /><TextField name="unit" label="Unit" defaultValue={String(item.unit ?? "KG")} /><TextField name="evidence_document" label="Evidence document ID (optional)" /><button disabled={busy} className="secondary-button">Record weighing</button></form>}</div>)}</div>}{permitted(session, "procurement.collect") && ["CONFIRMED", "PROCESSING"].includes(String(order.status)) && <form onSubmit={(event) => void recordCollection(String(item.id), event)} className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"><TextField name="collection_date" label="Collection / delivery date" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} /><TextField name="quantity_collected" label="Quantity collected" type="number" required /><TextField name="location" label="Location" /><label className="field-label">Method<select className="field-control" name="delivery_method"><option value="PICKUP">Collection / pickup</option><option value="DELIVERY">Delivery</option></select></label><TextField name="notes" label="Notes" /><button disabled={busy} className="secondary-button">Record collection / delivery</button></form>}</article>; })}{!items.length && <p className="text-xs text-[var(--muted)]">This order has no produce items.</p>}</div></SectionCard>
     <SectionCard title="Settlement records"><div className="space-y-4 p-5">{orderSettlements.map((settlement) => <article key={String(settlement.id)} className="rounded-lg border border-[var(--line)] p-4"><dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[["Settlement", settlement.settlement_reference], ["Farmer", settlement.farmer_name], ["Amount", cash(settlement.amount)], ["Payment status", titleCase(settlement.payment_status)], ["Payment reference", settlement.payment_reference], ["Verification note", settlement.verification_reason]].map(([key, value]) => <div key={String(key)}><dt className="detail-label">{String(key)}</dt><dd className="detail-value">{label(value)}</dd></div>)}</dl>{canUploadSettlementEvidence && ["PENDING", "REJECTED"].includes(String(settlement.payment_status)) && <form onSubmit={(event) => void settlementAction(settlement, event)} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><TextField name="payment_reference" label="Bank / payout reference" required /><label className="field-label">Evidence document type<select className="field-control" name="document_type" required><option value="">Choose type…</option>{documentTypes.map((type) => <option key={String(type.id)} value={String(type.id)}>{String(type.name)}</option>)}</select></label><label className="field-label">Payout evidence file<input className="field-control !h-auto !py-2" type="file" name="evidence_file" required /></label><button disabled={busy || !documentTypes.length} className="secondary-button">Upload and submit payout evidence</button></form>}{permitted(session, "procurement.settlement.verify") && settlement.payment_status === "PENDING_VERIFICATION" && <form onSubmit={(event) => void settlementAction(settlement, event)} className="mt-4 grid gap-3 sm:grid-cols-3"><label className="field-label">Decision<select className="field-control" name="decision"><option value="VERIFY">Verify payout</option><option value="REJECT">Reject evidence</option></select></label><TextField name="reason" label="Verification note / rejection reason" /><button disabled={busy} className="secondary-button">Record verification</button></form>}</article>)}{!orderSettlements.length && <p className="text-xs text-[var(--muted)]">Settlement records are generated when purchase fulfillment is completed.</p>}</div></SectionCard>

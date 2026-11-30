@@ -974,8 +974,11 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
   const [statement, setStatement] = useState<Row | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
   const canConfirm = can(session, "investment.confirm");
   const canApprove = can(session, "investment.approve");
+  const isSuperAdmin = session.user.user_type?.toUpperCase() === "SUPER_ADMIN"
+    || session.roles.some((role) => role.code === "SUPER_ADMIN");
 
   const load = useCallback(async () => {
     const [investmentData, statementData] = await Promise.all([
@@ -999,10 +1002,13 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
     return () => { active = false; };
   }, [load]);
 
-  async function runAction(action: "confirm" | "approve", body: Row = {}) {
+  async function runAction(action: "confirm" | "approve" | "override-confirm", body: Row = {}) {
     if (!investment) return;
     if (action === "confirm" && body.decision === "REJECT"
       && !window.confirm("Reject this payment? The investment will be marked as rejected.")) return;
+    if (action === "override-confirm" && !window.confirm(
+      "Confirm this investment using an administrative override? This does not verify or change the Paystack transaction record.",
+    )) return;
     setBusy(true);
     setError(null);
     try {
@@ -1010,8 +1016,11 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
       setInvestment(updated);
       await load();
       onToast(action === "approve"
-        ? "Investment approved. Its verified amount is included in project funding raised."
-        : body.decision === "REJECT" ? "Investment payment rejected." : "Investment payment verified.");
+        ? "Investment approved. Its amount is included in project funding raised."
+        : action === "override-confirm"
+          ? "Investment confirmed by super-admin override. Project funding raised has been updated."
+          : body.decision === "REJECT" ? "Investment payment rejected." : "Investment payment verified.");
+      if (action === "override-confirm") setOverrideReason("");
     } catch (reason) {
       setError(reason);
     } finally {
@@ -1037,24 +1046,34 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
 
   const status = rowString(investment ?? {}, "status");
   const paymentMethod = rowString(investment ?? {}, "payment_method");
+  const canOverridePayment = isSuperAdmin && paymentMethod === "PAYSTACK" && ["PENDING", "FAILED"].includes(status);
+  const canVerifyManualPayment = canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER";
+  const canVerifyPaystackPayment = canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK";
+  const canApproveInvestment = canApprove && status === "CONFIRMED";
 
   return <>
     <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<Link className="secondary-button" href="/investments">Back to investments</Link>} />
     <Feedback error={error} />
     {!investment && !error && <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Loading investment details…</p></Panel>}
     {investment && <>
-      {(canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER"
-        || canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK"
-        || canApprove && status === "CONFIRMED") && <Panel title="Payment and approval">
-        <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Confirm payment before approving the investment. Verified and approved investment amounts are reflected in the project funding raised total.</p>
+      {(canVerifyManualPayment || canVerifyPaystackPayment || canApproveInvestment || canOverridePayment) && <Panel title="Payment and approval">
+        <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Confirm payment before approving the investment. Confirmed and approved investment amounts are reflected in the project funding raised total.</p>
         <div className="flex flex-wrap gap-2">
-          {canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER" && <>
+          {canVerifyManualPayment && <>
             <button className="primary-button" disabled={busy} onClick={() => void runAction("confirm", { decision: "VERIFY" })}>{busy ? "Updating…" : "Verify payment"}</button>
             <button className="danger-button" disabled={busy} onClick={() => void runAction("confirm", { decision: "REJECT" })}>Reject payment</button>
           </>}
-          {canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK" && <button className="primary-button" disabled={busy} onClick={() => void verifyPaystackPayment()}>{busy ? "Checking…" : "Verify Paystack payment"}</button>}
-          {canApprove && status === "CONFIRMED" && <button className="primary-button" disabled={busy} onClick={() => void runAction("approve")}>{busy ? "Approving…" : "Approve investment"}</button>}
+          {canVerifyPaystackPayment && <button className="primary-button" disabled={busy} onClick={() => void verifyPaystackPayment()}>{busy ? "Checking…" : "Verify Paystack payment"}</button>}
+          {canApproveInvestment && <button className="primary-button" disabled={busy} onClick={() => void runAction("approve")}>{busy ? "Approving…" : "Approve investment"}</button>}
         </div>
+        {canOverridePayment && <div className="mt-5 rounded-lg border border-[#ead8ad] bg-[#fffaf0] p-4">
+          <h3 className="text-xs font-semibold">Super-admin payment override</h3>
+          <p className="mt-1 text-xs leading-5 text-[var(--muted)]">Use only after independently reviewing payment evidence. This confirms the investment in the funding workflow and updates the project raised total, but leaves the Paystack transaction status unchanged.</p>
+          <label className="field-label mt-3">Override reason
+            <textarea className="field-control min-h-20 py-2" value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} minLength={10} maxLength={1000} required placeholder="Record the evidence reviewed and why you are overriding provider verification." />
+          </label>
+          <button className="primary-button mt-3" disabled={busy || overrideReason.trim().length < 10} onClick={() => void runAction("override-confirm", { reason: overrideReason.trim() })}>{busy ? "Applying override…" : "Override and confirm payment"}</button>
+        </div>}
       </Panel>}
       {statement ? <Panel title="Investment statement"><StatementDetails statement={statement} /></Panel> : <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Statement details are not available.</p></Panel>}
     </>}
