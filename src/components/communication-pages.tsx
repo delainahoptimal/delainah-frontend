@@ -859,6 +859,7 @@ function WeatherPage({ session, onToast }: Props) {
 function AdvisoriesPage({ session, onToast }: Props) {
   const [items, setItems] = useState<Row[]>([]);
   const [farms, setFarms] = useState<Row[]>([]);
+  const [farmsLoaded, setFarmsLoaded] = useState(false);
   const [personalizedItems, setPersonalizedItems] = useState<Row[]>([]);
   const [selectedFarm, setSelectedFarm] = useState("");
   const [editing, setEditing] = useState<Row | null>(null);
@@ -874,13 +875,17 @@ function AdvisoriesPage({ session, onToast }: Props) {
     const result = await apiRequest<Row>("advisories/personalized");
     const availableFarms = Array.isArray(result.farms) ? result.farms as Row[] : [];
     setFarms(availableFarms);
+    setFarmsLoaded(true);
     setPersonalizedItems(Array.isArray(result.advisories) ? result.advisories as Row[] : []);
     setSelectedFarm((current) => current || String(availableFarms[0]?.id ?? ""));
     return result;
   }, [session]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
   useEffect(() => {
-    void Promise.resolve().then(loadPersonalized).catch((reason: unknown) => setError(reason));
+    void Promise.resolve().then(loadPersonalized).catch((reason: unknown) => {
+      setError(reason);
+      setFarmsLoaded(true);
+    });
   }, [loadPersonalized]);
 
   async function requestPersonalized() {
@@ -937,7 +942,8 @@ function AdvisoriesPage({ session, onToast }: Props) {
       <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Select an authorized farm to use its location, recorded crops and seasons, recent activities, and the latest available forecast. Guidance is AI-generated decision support, not a guarantee or substitute for local agronomic advice.</p>
       <div className="mb-5 flex flex-wrap items-end gap-3">
         <label className="field-label min-w-56 flex-1">Farm
-          <select className="field-control" value={selectedFarm} onChange={(event) => setSelectedFarm(event.target.value)}>
+          <select className="field-control" value={selectedFarm} onChange={(event) => setSelectedFarm(event.target.value)} disabled={!farms.length}>
+            {!farms.length && <option value="">{farmsLoaded ? "No active farms available" : "Loading farms…"}</option>}
             {farms.map((farm) => <option key={String(farm.id)} value={String(farm.id)}>{value(farm, "name")}</option>)}
           </select>
         </label>
@@ -945,7 +951,7 @@ function AdvisoriesPage({ session, onToast }: Props) {
           {personalizedBusy ? "Generating…" : "Get personalized guidance"}
         </button>
       </div>
-      {farms.length === 0 ? <p className="text-xs text-[var(--muted)]">No active farms are available to this account. Field officers can request guidance for assigned farmers’ farms.</p>
+      {farms.length === 0 ? <p className="text-xs text-[var(--muted)]">Only active farms you own or are assigned to can be selected. A farmer’s own farm must be active, and their profile must be verified or active. Field officers need an active assignment to the farmer.</p>
         : personalizedItems.length ? <div className="space-y-3">{personalizedItems.map((item) => <article key={String(item.id)} className="rounded-lg border border-[var(--line)] p-4">
           <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold">{value(item, "title", value(item, "status"))}</h3><p className="mt-1 text-[10px] text-[var(--muted)]">{value(item, "farm_name")} · {date(item.generated_at ?? item.created_at)}</p></div><Status status={value(item, "status")} /></div>
           {typeof item.content === "string" && item.content && <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-[var(--muted)]">{item.content}</p>}
