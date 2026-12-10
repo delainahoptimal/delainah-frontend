@@ -9,6 +9,7 @@ import type { RoleGrant, SessionUser } from "@/lib/api";
 import { createUuid } from "@/lib/uuid";
 
 type Row = Record<string, unknown>;
+type Bank = { id: string; name: string; code: string };
 type SessionInfo = { user: SessionUser; permissions: string[]; roles: RoleGrant[]; permissionError?: boolean };
 type Props = { path: string; session: SessionInfo; onToast: (message: string) => void };
 
@@ -143,6 +144,44 @@ function Feedback({ error, success }: { error: unknown; success?: string }) {
 
 function Field({ name, label, required, type = "text", defaultValue, hint }: { name: string; label: string; required?: boolean; type?: string; defaultValue?: string; hint?: string }) {
   return <label className="field-label">{label}<input className="field-control" name={name} type={type} required={required} min={type === "number" ? 0 : undefined} step={type === "number" ? "any" : undefined} defaultValue={defaultValue} />{hint && <span className="field-hint">{hint}</span>}</label>;
+}
+
+function BankAccountFields({ bank, onBankChange }: { bank: Bank | null; onBankChange: (value: Bank | null) => void }) {
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<Bank[]>("investors/payout-accounts/banks")
+      .then((result) => { if (active) setBanks(result); })
+      .catch((reason: unknown) => { if (active) setError(reason); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [retry]);
+
+  const unavailable = loading || Boolean(error) || banks.length === 0;
+  return <>
+    <label className="field-label">Bank name
+      <select
+        className="field-control"
+        value={bank?.id ?? ""}
+        required
+        disabled={unavailable}
+        onChange={(event) => onBankChange(banks.find((option) => option.id === event.currentTarget.value) ?? null)}
+      >
+        <option value="">{loading ? "Loading banks…" : "Select a bank…"}</option>
+        {banks.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+      </select>
+      <input type="hidden" name="bank_name" value={bank?.name ?? ""} />
+      {Boolean(error) && <span className="field-hint">Could not load banks: {errorMessage(error)} <button type="button" className="font-semibold underline" onClick={() => { setLoading(true); setError(null); setRetry((current) => current + 1); }}>Retry</button></span>}
+      {!loading && !error && banks.length === 0 && <span className="field-hint">No transfer-enabled banks are available.</span>}
+    </label>
+    <label className="field-label">Bank code
+      <input className="field-control" name="bank_code" value={bank?.code ?? ""} readOnly required />
+    </label>
+  </>;
 }
 
 function TextArea({ name, label, required }: { name: string; label: string; required?: boolean }) {
@@ -1155,6 +1194,7 @@ function WithdrawalsPage({ session, onToast }: Props) {
   const [withdrawals, setWithdrawals] = useState<Row[]>([]);
   const [investments, setInvestments] = useState<Row[]>([]);
   const [accounts, setAccounts] = useState<Row[]>([]);
+  const [bank, setBank] = useState<Bank | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = can(session, "withdrawal.approve");
@@ -1182,6 +1222,7 @@ function WithdrawalsPage({ session, onToast }: Props) {
     try {
       await apiRequest("investors/payout-accounts", { method: "POST", body: Object.fromEntries(form.entries()) });
       event.currentTarget.reset();
+      setBank(null);
       onToast("Payout account saved. An administrator must verify it before withdrawal requests can use it.");
       await load();
     } catch (requestError) {
@@ -1236,7 +1277,7 @@ function WithdrawalsPage({ session, onToast }: Props) {
 
   const investorId = investments.length ? rowString(investments[0], "investor") : "";
   return <><PageHeader eyebrow="Investor / Finance" title="Withdrawals" description="Submit partial or full withdrawal requests and follow their review and payout status." /><Feedback error={error} />
-    {!isAdmin && can(session, "withdrawal.create") && <><Panel title="Payout accounts"><form onSubmit={createAccount} className="grid gap-3 md:grid-cols-2"><Field name="bank_code" label="Bank code" required /><Field name="bank_name" label="Bank name" required /><Field name="account_number" label="Account number" required /><Field name="account_name" label="Account name" required /><label className="flex items-center gap-2 text-xs"><input type="checkbox" name="is_default" value="true" /> Set as default account</label><div><PrimaryButton disabled={busy}>Save account</PrimaryButton></div></form><div className="mt-4 divide-y divide-[var(--line)]">{accounts.map((account) => <p key={rowString(account, "id")} className="py-2 text-xs">{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")} · {rowString(account, "account_name")} · <StatePill value={account.account_name_verified ? "VERIFIED" : "PENDING"} /></p>)}</div></Panel>
+    {!isAdmin && can(session, "withdrawal.create") && <><Panel title="Payout accounts"><form onSubmit={createAccount} className="grid gap-3 md:grid-cols-2"><BankAccountFields bank={bank} onBankChange={setBank} /><Field name="account_number" label="Account number" required /><Field name="account_name" label="Account name" required /><label className="flex items-center gap-2 text-xs"><input type="checkbox" name="is_default" value="true" /> Set as default account</label><div><PrimaryButton disabled={busy}>Save account</PrimaryButton></div></form><div className="mt-4 divide-y divide-[var(--line)]">{accounts.map((account) => <p key={rowString(account, "id")} className="py-2 text-xs">{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")} · {rowString(account, "account_name")} · <StatePill value={account.account_name_verified ? "VERIFIED" : "PENDING"} /></p>)}</div></Panel>
       <Panel title="Request a withdrawal"><form onSubmit={createWithdrawal} className="grid gap-3 md:grid-cols-2"><label className="field-label">Investment<select className="field-control" name="investment" required defaultValue=""><option value="">Select…</option>{investments.filter((item) => ["APPROVED", "ACTIVE", "SETTLED"].includes(rowString(item, "status"))).map((item) => <option key={rowString(item, "id")} value={rowString(item, "id")}>{rowString(item, "project_title")} · {rowString(item, "investment_reference")}</option>)}</select></label><Field name="amount" label="Amount" type="number" required /><label className="field-label">Withdrawal type<select className="field-control" name="type"><option value="PARTIAL">Part withdrawal</option><option value="FULL">Full withdrawal</option></select></label><label className="field-label">Verified payout account<select className="field-control" name="payout_account" required defaultValue=""><option value="">Select…</option>{accounts.filter((account) => account.account_name_verified && account.status === "ACTIVE").map((account) => <option key={rowString(account, "id")} value={rowString(account, "id")}>{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")}</option>)}</select></label><div className="md:col-span-2"><PrimaryButton disabled={busy || !investorId || !accounts.some((account) => account.account_name_verified && account.status === "ACTIVE")}>Submit request</PrimaryButton></div></form><p className="mt-3 text-[10px] text-[var(--muted)]">Approval is only available after the project is completed; payout completion requires a matched completed financial transaction.</p></Panel></>}
     <Panel title="Withdrawal requests">{withdrawals.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Reference</th><th>Project</th><th>Type</th><th>Amount</th><th>Status</th><th>Requested</th><th>Actions</th></tr></thead><tbody>{withdrawals.map((row) => {
       const id = rowString(row, "id");
