@@ -30,10 +30,14 @@ function jsonError(message: string, requestId: string, status = 502) {
   return Response.json({ detail: message }, { status, headers: responseHeaders(requestId, "application/json") });
 }
 
-async function refreshTokens(refresh: string, requestId: string) {
+async function refreshTokens(refresh: string, requestId: string, forwardedProto: string) {
   const response = await fetch(backendUrl("auth/refresh-token", ""), {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Request-ID": requestId },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Request-ID": requestId,
+      "X-Forwarded-Proto": forwardedProto,
+    },
     body: JSON.stringify({ refresh }),
     cache: "no-store",
   });
@@ -45,6 +49,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: ProxyM
   const { path } = await context.params;
   const apiPath = path.join("/");
   const requestId = request.headers.get("X-Request-ID") || createUuid();
+  const forwardedProto = request.headers.get("X-Forwarded-Proto") ?? new URL(request.url).protocol.slice(0, -1);
   const store = await cookies();
   const isLogin = apiPath === "auth/login" && method === "POST";
   const isLogout = apiPath === "auth/logout" && method === "POST";
@@ -54,7 +59,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: ProxyM
     payload = new TextEncoder().encode(JSON.stringify({ refresh: store.get(REFRESH_COOKIE)?.value }));
   }
 
-  const headers = new Headers({ "X-Request-ID": requestId });
+  const headers = new Headers({ "X-Request-ID": requestId, "X-Forwarded-Proto": forwardedProto });
   const contentType = request.headers.get("Content-Type");
   if (contentType) headers.set("Content-Type", contentType);
   if (isLogout) headers.set("Content-Type", "application/json");
@@ -77,7 +82,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: ProxyM
     let refreshed: { access?: string; refresh?: string } | null = null;
 
     if (backendResponse.status === 401 && refreshToken && !isLogin) {
-      refreshed = await refreshTokens(refreshToken, requestId);
+      refreshed = await refreshTokens(refreshToken, requestId, forwardedProto);
       if (refreshed?.access) {
         headers.set("Authorization", `Bearer ${refreshed.access}`);
         if (isLogout) {
