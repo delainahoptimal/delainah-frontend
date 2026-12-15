@@ -76,12 +76,6 @@ const resources: Record<string, Resource> = {
       { name: "location_text", label: "Location notes", type: "textarea", wide: true },
     ],
   },
-  visits: {
-    title: "Field visits", eyebrow: "Field operations / Visits", endpoint: "field-visits", permission: "field_visit.read",
-    columns: [{ key: "visit_at", label: "Visit date" }, { key: "farmer_name", label: "Farmer" }, { key: "farm_name", label: "Farm" }, { key: "purpose", label: "Purpose" }, { key: "status", label: "Status", status: true }],
-    createPermission: "field_visit.create", detailHref: "/field-visits", paginated: false,
-    fields: [{ name: "farmer", label: "Farmer", lookup: "farmers", required: true }, { name: "farm", label: "Farm", lookup: "farms", dependsOn: "farmer", required: true }, { name: "season", label: "Season", lookup: "seasons" }, { name: "visit_at", label: "Visit date and time", type: "datetime-local", required: true }, { name: "purpose", label: "Purpose", required: true }, { name: "notes", label: "Notes", type: "textarea", wide: true }, { name: "latitude", label: "Latitude", type: "number" }, { name: "longitude", label: "Longitude", type: "number" }],
-  },
   reports: {
     title: "Field reports", eyebrow: "Field operations / Reports", endpoint: "field-reports", permission: "field_report.read",
     columns: [{ key: "report_reference", label: "Report ID", mono: true }, { key: "report_at", label: "Report date" }, { key: "report_type", label: "Type" }, { key: "purpose", label: "Purpose" }, { key: "status", label: "Status", status: true }],
@@ -212,7 +206,7 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   const section = segments[0] ?? "overview";
   const id = segments.at(-1);
   const isDetail = (section === "admin" ? segments.length > 2 : segments.length > 1) && id !== "new";
-  const key = section === "field-visits" ? "visits" : section === "field-reports" ? "reports" : section === "kyc" ? "kyc" : section === "admin" ? segments[1] === "users" ? "users" : segments[1] === "roles" ? "roles" : segments[1] === "permissions" ? "permissions" : segments[1] === "archivals" ? "archivals" : "" : section === "document-types" ? "documentTypes" : section === "audit" ? "audit" : section === "support" ? "support" : section === "farm-crops" ? "farmCrops" : section === "crop-activities" ? "cropActivities" : section === "field-officers" ? "officers" : section === "assignments" ? "assignments" : section;
+  const key = section === "field-reports" ? "reports" : section === "kyc" ? "kyc" : section === "admin" ? segments[1] === "users" ? "users" : segments[1] === "roles" ? "roles" : segments[1] === "permissions" ? "permissions" : segments[1] === "archivals" ? "archivals" : "" : section === "document-types" ? "documentTypes" : section === "audit" ? "audit" : section === "support" ? "support" : section === "farm-crops" ? "farmCrops" : section === "crop-activities" ? "cropActivities" : section === "field-officers" ? "officers" : section === "assignments" ? "assignments" : section;
   const resource = resources[key];
   const requiredPermission = resource ? id === "new" ? resource.createPermission : resource.permission : undefined;
   const investmentPermission = section === "projects"
@@ -266,7 +260,6 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   if (section === "farmers" && isDetail) return <FarmerDetail id={id!} session={session} onToast={onToast} />;
   if (section === "farms" && id === "new") return <CreatePage resource={resources.farms} session={session} onToast={onToast} />;
   if (section === "farms" && isDetail) return <FarmDetail id={id!} session={session} onToast={onToast} />;
-  if (section === "field-visits" && isDetail) return <VisitDetail id={id!} session={session} />;
   if (section === "field-reports" && isDetail) return <ReportDetail id={id!} session={session} onToast={onToast} />;
   if (section === "kyc" && isDetail) return <KycDetail id={id!} session={session} onToast={onToast} />;
   if (section === "documents" && isDetail) return <RecordDetail id={id!} title="Document record" eyebrow="Verification / Documents" endpoint={`documents/documents/${id}`} session={session} />;
@@ -1398,11 +1391,6 @@ function AccountProfilePage({ session }: { session: SessionInfo }) {
   return <><div className="mb-7"><div className="eyebrow">Account / Personal details</div><h1 className="mt-2 text-[27px] font-semibold text-[var(--ink)] sm:text-[30px]">My profile</h1></div><div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,0.8fr)]"><section className="surface-panel p-5 sm:p-6"><div className="eyebrow">Profile details</div><dl className="mt-4 divide-y divide-[var(--line)]">{details.map(([label, value]) => <div key={label} className="grid gap-1 py-3 sm:grid-cols-[180px_1fr]"><dt className="text-xs text-[var(--muted)]">{label}</dt><dd className="break-words text-sm font-medium text-[var(--ink)]">{value}</dd></div>)}</dl></section><SignedUploadPanel title="Profile photograph" listPath="auth/me/profile-photo" startPath="auth/me/profile-photo" completePath={(photoId) => `auth/me/profile-photo/${photoId}/complete`} session={session} permission="auth.return" accept="image/jpeg,image/png,image/webp" /></div></>;
 }
 
-function VisitDetail({ id, session }: { id: string; session: SessionInfo }) {
-  const fields: Field[] = [{ name: "visit_at", label: "Visit date and time", type: "datetime-local" }, { name: "purpose", label: "Purpose" }, { name: "notes", label: "Notes", type: "textarea", wide: true }, { name: "latitude", label: "Latitude", type: "number" }, { name: "longitude", label: "Longitude", type: "number" }];
-  return <RecordDetail id={id} title="Field visit" eyebrow="Field operations / Visit" endpoint={`field-visits/${id}`} historyPath={`field-visits/${id}/history`} session={session} editableFields={fields} editPermission="field_visit.update" />;
-}
-
 function ReportDetail({ id, session, onToast }: { id: string; session: SessionInfo; onToast: (message: string) => void }) {
   const editableFields: Field[] = [{ name: "purpose", label: "Purpose" }, { name: "topic", label: "Topic" }, { name: "summary", label: "Summary", type: "textarea", wide: true }, { name: "activities", label: "Activities", type: "textarea", wide: true }, { name: "observations", label: "Observations", type: "textarea", wide: true }, { name: "crop_condition", label: "Crop condition", type: "textarea" }, { name: "progress", label: "Progress", type: "textarea" }, { name: "challenges", label: "Challenges", type: "textarea" }, { name: "recommendations", label: "Recommendations", type: "textarea" }, { name: "next_action", label: "Next action", type: "textarea" }];
   const actions: Action[] = [
@@ -1503,7 +1491,6 @@ function RecordDetail({ id, title, eyebrow, endpoint, historyPath, session, acti
       setEditing(false);
       setRefresh((value) => value + 1);
       onToast?.("Changes saved from the server response.");
-      router.push(backHref(eyebrow));
     } catch (reason) { setEditError(reason); }
     finally { setEditBusy(false); }
   }
@@ -1850,7 +1837,7 @@ function Dashboard({ session }: { session: SessionInfo }) {
       {isAdmin && <div className="grid gap-5 lg:grid-cols-3">{["farmers", "kyc_records", "documents"].map((group) => { const counts = (data[group] as Row | undefined) ?? {}; const defaults = group === "farmers" ? farmerStatuses : group === "kyc_records" ? kycStatuses : ["ACTIVE", "VERIFIED", "ARCHIVED"]; const statuses = [...new Set([...defaults, ...Object.keys(counts)])]; return <section key={group} className="surface-panel p-5"><div className="eyebrow">Status distribution</div><h2 className="mt-1 text-sm font-semibold">{group.replaceAll("_", " ")}</h2><div className="mt-4 space-y-3">{statuses.map((status) => <div key={status} className="flex items-center justify-between gap-3 text-xs"><span className="text-[var(--muted)]">{status.replaceAll("_", " ")}</span><span className="mono font-medium">{String(counts[status] ?? 0)}</span></div>)}</div></section>; })}</div>}
       {isFarmer && <FarmerDashboard data={data} session={session} onRefresh={() => setRefresh((value) => value + 1)} />}
       {isInvestor && <AccountKycStatus records={pageData(data).rows} />}
-      {!isAdmin && isOfficer && <div className="surface-panel mt-5 flex flex-wrap items-center justify-between gap-4 p-5"><div><div className="eyebrow">Field operations</div><h2 className="mt-1 text-sm font-semibold">Your assigned work</h2><p className="mt-1 text-xs text-[var(--muted)]">Dashboard counters only. Record lists use their authorized resource endpoints.</p></div><div className="flex flex-wrap gap-2">{hasPermission(session, "farmer.read") && <Link href="/farmers" className="secondary-button">Assigned farmers <ArrowRight size={14} /></Link>}{hasPermission(session, "field_visit.read") && <Link href="/field-visits" className="secondary-button">Visits <ArrowRight size={14} /></Link>}{hasPermission(session, "field_report.read") && <Link href="/field-reports" className="secondary-button">Reports <ArrowRight size={14} /></Link>}</div></div>}
+      {!isAdmin && isOfficer && <div className="surface-panel mt-5 flex flex-wrap items-center justify-between gap-4 p-5"><div><div className="eyebrow">Field operations</div><h2 className="mt-1 text-sm font-semibold">Your assigned work</h2><p className="mt-1 text-xs text-[var(--muted)]">Dashboard counters only. Record lists use their authorized resource endpoints.</p></div><div className="flex flex-wrap gap-2">{hasPermission(session, "farmer.read") && <Link href="/farmers" className="secondary-button">Assigned farmers <ArrowRight size={14} /></Link>}{hasPermission(session, "field_report.read") && <Link href="/field-reports" className="secondary-button">Reports <ArrowRight size={14} /></Link>}</div></div>}
       <div className="mt-5 flex justify-end text-[10px] text-[var(--muted)]"><button className="inline-flex items-center gap-1 font-semibold" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={12} /> Refresh totals</button></div>
     </>}</>;
 }
@@ -1929,7 +1916,6 @@ function routeForResource(resource: Resource) {
   if (resource === resources.cropActivities) return "crop-activities";
   if (resource === resources.officers) return "field-officers";
   if (resource === resources.assignments) return "assignments";
-  if (resource === resources.visits) return "field-visits";
   if (resource === resources.reports) return "field-reports";
   if (resource === resources.kyc) return "kyc";
   if (resource === resources.support) return "support";
@@ -1942,7 +1928,6 @@ function backHref(eyebrow: string) {
   if (eyebrow.includes("Farmer registry")) return "/farmers";
   if (eyebrow.includes("Land /")) return "/farms";
   if (eyebrow.includes("KYC")) return "/kyc";
-  if (eyebrow.includes("Field operations / Visit")) return "/field-visits";
   if (eyebrow.includes("Field operations / Report")) return "/field-reports";
   if (eyebrow.includes("User")) return "/admin/users";
   if (eyebrow.includes("Role")) return "/admin/roles";

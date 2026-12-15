@@ -472,9 +472,12 @@ function ProjectList({ session }: { session: SessionInfo }) {
 }
 
 function ProjectDetail({ id, session, onToast }: { id: string; session: SessionInfo; onToast: (message: string) => void }) {
+  const searchParams = useSearchParams();
+  const topUpOf = searchParams.get("top_up_of") ?? "";
   const [project, setProject] = useState<Row | null>(null);
   const [updates, setUpdates] = useState<Row[]>([]);
   const [funding, setFunding] = useState<Row | null>(null);
+  const [profitApplications, setProfitApplications] = useState<Row[]>([]);
   const [documentTypes, setDocumentTypes] = useState<Row[]>([]);
   const [pendingDocumentId, setPendingDocumentId] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -482,22 +485,25 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
   const [message, setMessage] = useState("");
   const [economicsFormula, setEconomicsFormula] = useState<"PRINCIPAL_PERCENT" | "PROFIT_SHARE">("PRINCIPAL_PERCENT");
   const isAdmin = can(session, "project.approve");
+  const canApplyProfit = can(session, "project.economics.manage");
   const canInvest = can(session, "investment.create");
   const canUploadProjectDocuments = can(session, "project.update") && can(session, "document.create");
   const load = useCallback(async () => {
     try {
-      const [projectData, fundingData, updatesData] = await Promise.all([
+      const [projectData, fundingData, updatesData, profitData] = await Promise.all([
         apiRequest<Row>(`projects/projects/${id}`),
         apiRequest<Row>(`projects/projects/${id}/funding`),
         apiRequest<Row[]>(`projects/projects/${id}/updates`),
+        canApplyProfit ? apiRequest<Row[]>(`projects/projects/${id}/profits`) : Promise.resolve([]),
       ]);
       setProject(projectData);
       setFunding(fundingData);
       setUpdates(updatesData);
+      setProfitApplications(profitData);
     } catch (requestError) {
       setError(requestError);
     }
-  }, [id]);
+  }, [canApplyProfit, id]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
   useEffect(() => {
     if (!canUploadProjectDocuments) return;
@@ -537,6 +543,31 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         body: { formula_type: formula, parameters, fees: { project_fee: String(form.get("project_fee") || "0") } },
       });
       onToast("Approved economics version saved. Existing participations retain their snapshots.");
+      await load();
+    } catch (requestError) {
+      setError(requestError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyProjectProfit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiRequest<Row>(`projects/projects/${id}/profits`, {
+        method: "POST",
+        body: {
+          profit_date: form.get("profit_date"),
+          total_profit: form.get("total_profit"),
+          notes: form.get("notes"),
+        },
+      });
+      formElement.reset();
+      onToast(`Profit applied to ${rowString(result, "allocations_count", "0")} confirmed participations.`);
       await load();
     } catch (requestError) {
       setError(requestError);
@@ -657,6 +688,7 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         method: "POST",
         body: {
           project: id,
+          ...(topUpOf ? { top_up_of: topUpOf } : {}),
           principal_amount: String(form.get("principal_amount")),
           payment_method: method,
           payment_reference: String(form.get("payment_reference") ?? ""),
@@ -748,6 +780,17 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         <div className="md:col-span-2"><PrimaryButton disabled={busy}>Save approved economics version</PrimaryButton></div>
       </form>
     </Panel>}
+    {canApplyProfit && <Panel title="Apply realized project profit">
+      <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Enter the distributable project profit for a date. It is allocated proportionally to confirmed participations by principal amount; later top-ups participate in future applications only.</p>
+      <form onSubmit={applyProjectProfit} className="grid gap-3 md:grid-cols-2">
+        <Field name="profit_date" label="Profit date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required />
+        <Field name="total_profit" label={`Total profit (${rowString(project, "currency", "NGN")})`} type="number" required />
+        <div className="md:col-span-2"><TextArea name="notes" label="Notes" /></div>
+        <div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Applying…" : "Allocate profit"}</PrimaryButton></div>
+      </form>
+      <h3 className="mb-2 mt-5 border-t border-[var(--line)] pt-4 text-xs font-semibold">Previous profit applications</h3>
+      {profitApplications.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Date</th><th>Total profit</th><th>Eligible principal</th><th>Participations</th><th>Reference</th></tr></thead><tbody>{profitApplications.map((application) => <tr key={rowString(application, "id")}><td>{rowString(application, "profit_date")}</td><td>{money(application.total_profit, rowString(project, "currency", "NGN"))}</td><td>{money(application.eligible_principal, rowString(project, "currency", "NGN"))}</td><td>{rowString(application, "allocations_count")}</td><td className="mono">{rowString(application, "reference")}</td></tr>)}</tbody></table></div> : <p className="text-xs text-[var(--muted)]">No project profits have been applied.</p>}
+    </Panel>}
     {isAdmin && <Panel title="Sharia metadata">
       {sharia.length > 0 && <div className="mb-4 space-y-3 border-b border-[var(--line)] pb-4 text-xs leading-5">{sharia.map((review) => <div key={rowString(review, "id")}><strong>{rowString(review, "structure_type")}</strong> · {rowString(review, "review_status")}<p>{rowString(review, "terms", "No terms recorded.")}</p>{rowString(review, "risk_disclosure", "") && <p>Risks: {rowString(review, "risk_disclosure")}</p>}<p className="text-[var(--muted)]">Reviewer: {rowString(review, "reviewer_name", "Recorded by an authorized user")} · {rowString(review, "approval_date", "No approval date")}</p></div>)}</div>}
       <form onSubmit={recordShariaMetadata} className="grid gap-3 md:grid-cols-2">
@@ -769,7 +812,10 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         <div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Uploading…" : pendingDocumentId ? "Retry linking document" : "Upload and link document"}</PrimaryButton></div>
       </form> : canUploadProjectDocuments && status === "CLOSED" ? <p className="field-hint">Documents cannot be added to a closed project.</p> : null}
     </Panel>
-    {canInvest && status === "OPEN" && <Panel title="Participate in this project"><form onSubmit={invest} className="grid gap-3 md:grid-cols-2"><Field name="principal_amount" label="Participation amount" type="number" required /><label className="field-label">Payment method<select className="field-control" name="payment_method"><option value="PAYSTACK">Online payment</option><option value="MANUAL_TRANSFER">Manual bank transfer</option></select></label><Field name="payment_reference" label="Bank transfer reference" hint="Required for manual bank transfer. Submission remains pending until admin verification." /><div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Submitting…" : "Continue"}</PrimaryButton></div></form></Panel>}
+    {canInvest && status === "OPEN" && <Panel title={topUpOf ? "Top up this investment" : "Participate in this project"}>
+      {topUpOf && <p className="mb-4 text-xs leading-5 text-[var(--muted)]">This creates a separate linked participation. It must be payment-verified before it counts toward your invested principal.</p>}
+      <form onSubmit={invest} className="grid gap-3 md:grid-cols-2"><Field name="principal_amount" label="Participation amount" type="number" required /><label className="field-label">Payment method<select className="field-control" name="payment_method"><option value="PAYSTACK">Online payment</option><option value="MANUAL_TRANSFER">Manual bank transfer</option></select></label><Field name="payment_reference" label="Bank transfer reference" hint="Required for manual bank transfer. Submission remains pending until admin verification." /><div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Submitting…" : topUpOf ? "Continue with top-up" : "Continue"}</PrimaryButton></div></form>
+    </Panel>}
     {isAdmin && ["ACTIVE", "COMPLETED", "SETTLED"].includes(status) && <Panel title="Publish field progress"><form onSubmit={postUpdate} className="grid gap-3 md:grid-cols-2"><Field name="title" label="Update title" required /><Field name="update_type" label="Update type" defaultValue="FIELD_PROGRESS" required /><div className="md:col-span-2"><TextArea name="content" label="Progress summary" required /></div><div className="md:col-span-2"><PrimaryButton disabled={busy}>Publish update</PrimaryButton></div></form></Panel>}
     <Panel title="Project updates">{updates.length ? <ul className="divide-y divide-[var(--line)]">{updates.map((update) => <li key={rowString(update, "id")} className="py-3 first:pt-0"><strong className="text-xs">{rowString(update, "title")}</strong><p className="mt-1 text-xs leading-5 text-[var(--muted)]">{rowString(update, "content")}</p><p className="mt-1 text-[10px] text-[var(--muted)]">{rowString(update, "published_at")}</p></li>)}</ul> : <p className="text-xs text-[var(--muted)]">No progress updates yet.</p>}</Panel>
   </>;
@@ -934,6 +980,64 @@ function InvestorPages({ path, session, onToast }: Props) {
   </>;
 }
 
+function InvestorGrowth({ session }: { session: SessionInfo }) {
+  const [currencies, setCurrencies] = useState<Row[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ currencies: Row[] }>("investments/growth")
+      .then((result) => { if (active) setCurrencies(result.currencies ?? []); })
+      .catch((reason: unknown) => { if (active) setError(reason); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session.user.id]);
+
+  return <section className="mb-5 space-y-4">
+    {Boolean(error) && <Feedback error={error} />}
+    {loading ? <p className="py-5 text-xs text-[var(--muted)]">Loading monthly investment growth…</p>
+      : currencies.length === 0 ? <Panel title="Investment growth"><p className="text-xs text-[var(--muted)]">Verified investments and recorded project profits will appear here.</p></Panel>
+        : currencies.map((portfolio) => {
+          const currency = rowString(portfolio, "currency", "NGN");
+          const months = Array.isArray(portfolio.months) ? portfolio.months as Row[] : [];
+          const values = months.map((month) => Number(month.portfolio_value ?? 0));
+          const maximum = Math.max(1, ...values);
+          const points = values.map((value, index) => {
+            const x = months.length < 2 ? 320 : 32 + index * 576 / (months.length - 1);
+            const y = 188 - value / maximum * 160;
+            return `${x},${y}`;
+          }).join(" ");
+          return <Panel key={currency} title={`Monthly growth · ${currency}`}>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <GrowthSummary label="Funded principal" value={money(portfolio.current_principal, currency)} />
+              <GrowthSummary label="Recorded profit" value={money(portfolio.current_profit, currency)} />
+              <GrowthSummary label="Principal + profit" value={money(portfolio.portfolio_value, currency)} />
+            </div>
+            <div className="mt-5 rounded-lg border border-[var(--line)] bg-[#fbfcfa] p-3">
+              <div className="mb-2 flex items-center justify-between gap-3 text-[10px] text-[var(--muted)]"><span>Cumulative principal + recorded profit</span><span>{rowString(months[0] ?? {}, "month")} – {rowString(months.at(-1) ?? {}, "month")}</span></div>
+              <svg viewBox="0 0 640 210" role="img" aria-label={`Monthly investment value growth in ${currency}`} className="h-52 w-full">
+                <line x1="32" y1="188" x2="608" y2="188" stroke="#dbe4dc" strokeWidth="1" />
+                <line x1="32" y1="28" x2="32" y2="188" stroke="#dbe4dc" strokeWidth="1" />
+                {points && <polyline points={points} fill="none" stroke="#34724a" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />}
+                {values.map((value, index) => {
+                  const x = months.length < 2 ? 320 : 32 + index * 576 / (months.length - 1);
+                  const y = 188 - value / maximum * 160;
+                  return <circle key={String(months[index].month)} cx={x} cy={y} r="3.5" fill="#34724a"><title>{`${String(months[index].month)}: ${money(value, currency)}`}</title></circle>;
+                })}
+              </svg>
+            </div>
+            <div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Month</th><th>Principal added</th><th>Profit applied</th><th>Cumulative principal</th><th>Cumulative profit</th><th>Total recorded value</th></tr></thead><tbody>{months.map((month) => <tr key={rowString(month, "month")}><td>{rowString(month, "month")}</td><td>{money(month.principal_added, currency)}</td><td>{money(month.profit_added, currency)}</td><td>{money(month.cumulative_principal, currency)}</td><td>{money(month.cumulative_profit, currency)}</td><td className="font-semibold">{money(month.portfolio_value, currency)}</td></tr>)}</tbody></table></div>
+            <p className="mt-3 text-[10px] leading-5 text-[var(--muted)]">Shows payment-verified principal and actual profit allocations recorded by an administrator. This is not a forecast or withdrawable cash balance.</p>
+          </Panel>;
+        })}
+  </section>;
+}
+
+function GrowthSummary({ label, value }: { label: string; value: string }) {
+  return <div className="rounded-lg bg-[#f7faf7] p-3"><span className="text-[10px] text-[var(--muted)]">{label}</span><strong className="mt-1 block text-sm">{value}</strong></div>;
+}
+
 function InvestmentsPage({ session, onToast }: Props) {
   const [investments, setInvestments] = useState<Row[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -992,7 +1096,9 @@ function InvestmentsPage({ session, onToast }: Props) {
     }
   }
 
+  const isInvestor = session.user.user_type?.toUpperCase() === "INVESTOR";
   return <><PageHeader eyebrow="Investor / Investments" title="Participation history" description="Track payment verification, project economics, ROI snapshots, receipts, and statements." /><Feedback error={error} />
+    {isInvestor && <InvestorGrowth session={session} />}
     <Panel title="Investments">{investments.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Reference</th><th>Project</th><th>Participation</th><th>Expected profit</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>{investments.map((row) => {
       const id = rowString(row, "id");
       const status = rowString(row, "status");
@@ -1089,9 +1195,12 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
   const canVerifyManualPayment = canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER";
   const canVerifyPaystackPayment = canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK";
   const canApproveInvestment = canApprove && status === "CONFIRMED";
+  const canTopUp = session.user.user_type?.toUpperCase() === "INVESTOR"
+    && ["CONFIRMED", "APPROVED", "ACTIVE"].includes(status)
+    && rowString(investment ?? {}, "project_status") === "OPEN";
 
   return <>
-    <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<Link className="secondary-button" href="/investments">Back to investments</Link>} />
+    <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<div className="flex flex-wrap gap-2">{canTopUp && <Link className="primary-button" href={`/projects/${rowString(investment ?? {}, "project")}?top_up_of=${id}`}>Top up this investment</Link>}<Link className="secondary-button" href="/investments">Back to investments</Link></div>} />
     <Feedback error={error} />
     {!investment && !error && <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Loading investment details…</p></Panel>}
     {investment && <>

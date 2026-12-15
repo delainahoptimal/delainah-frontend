@@ -37,7 +37,7 @@ import WorkflowPages from "@/components/workflow-pages";
 type Session = { user: SessionUser; roles: RoleGrant[]; permissions: string[]; permissionError: boolean };
 
 const navItems = [
-  { group: "Workspace", label: "Overview", href: "/overview", icon: LayoutDashboard, any: ["farmer.read", "field_visit.read", "auth.read"] },
+  { group: "Workspace", label: "Overview", href: "/overview", icon: LayoutDashboard, any: ["farmer.read", "auth.read"] },
   { group: "Workspace", label: "My profile", href: "/account/profile", icon: UserRound, any: ["auth.return"] },
   { group: "People & farms", label: "Farmer registry", href: "/farmers", icon: Users, any: ["farmer.read"] },
   { group: "People & farms", label: "Farms", href: "/farms", icon: MapIcon, any: ["farm.read"] },
@@ -45,7 +45,6 @@ const navItems = [
   { group: "People & farms", label: "Crop activities", href: "/crop-activities", icon: ClipboardList, any: ["farm_crop.read"] },
   { group: "People & farms", label: "Crop catalogue", href: "/crops", icon: FileText, any: ["crop.read"] },
   { group: "People & farms", label: "Seasons", href: "/seasons", icon: Activity, any: ["season.read"] },
-  { group: "Field operations", label: "Field visits", href: "/field-visits", icon: ClipboardList, any: ["field_visit.read"] },
   { group: "Field operations", label: "Field reports", href: "/field-reports", icon: FileCheck2, any: ["field_report.read"] },
   { group: "Field operations", label: "Offline sync", href: "/offline-sync", icon: Activity, any: ["service_request.create", "field_report.create"] },
   { group: "Farm operations", label: "Operations overview", href: "/operations", icon: LayoutDashboard, any: ["service_request.read", "service_request.create", "service.manage", "service_payment.verify", "machinery.read", "machinery.create", "machinery.maintenance", "machinery.utilization.read", "produce.read", "produce.create", "procurement.read", "procurement.create"] },
