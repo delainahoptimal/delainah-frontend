@@ -9,6 +9,7 @@ import type { RoleGrant, SessionUser } from "@/lib/api";
 import { createUuid } from "@/lib/uuid";
 
 type Row = Record<string, unknown>;
+type Bank = { id: string; name: string; code: string };
 type SessionInfo = { user: SessionUser; permissions: string[]; roles: RoleGrant[]; permissionError?: boolean };
 type Props = { path: string; session: SessionInfo; onToast: (message: string) => void };
 
@@ -143,6 +144,44 @@ function Feedback({ error, success }: { error: unknown; success?: string }) {
 
 function Field({ name, label, required, type = "text", defaultValue, hint }: { name: string; label: string; required?: boolean; type?: string; defaultValue?: string; hint?: string }) {
   return <label className="field-label">{label}<input className="field-control" name={name} type={type} required={required} min={type === "number" ? 0 : undefined} step={type === "number" ? "any" : undefined} defaultValue={defaultValue} />{hint && <span className="field-hint">{hint}</span>}</label>;
+}
+
+function BankAccountFields({ bank, onBankChange }: { bank: Bank | null; onBankChange: (value: Bank | null) => void }) {
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<Bank[]>("investors/payout-accounts/banks")
+      .then((result) => { if (active) setBanks(result); })
+      .catch((reason: unknown) => { if (active) setError(reason); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [retry]);
+
+  const unavailable = loading || Boolean(error) || banks.length === 0;
+  return <>
+    <label className="field-label">Bank name
+      <select
+        className="field-control"
+        value={bank?.id ?? ""}
+        required
+        disabled={unavailable}
+        onChange={(event) => onBankChange(banks.find((option) => option.id === event.currentTarget.value) ?? null)}
+      >
+        <option value="">{loading ? "Loading banks…" : "Select a bank…"}</option>
+        {banks.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+      </select>
+      <input type="hidden" name="bank_name" value={bank?.name ?? ""} />
+      {Boolean(error) && <span className="field-hint">Could not load banks: {errorMessage(error)} <button type="button" className="font-semibold underline" onClick={() => { setLoading(true); setError(null); setRetry((current) => current + 1); }}>Retry</button></span>}
+      {!loading && !error && banks.length === 0 && <span className="field-hint">No transfer-enabled banks are available.</span>}
+    </label>
+    <label className="field-label">Bank code
+      <input className="field-control" name="bank_code" value={bank?.code ?? ""} readOnly required />
+    </label>
+  </>;
 }
 
 function TextArea({ name, label, required }: { name: string; label: string; required?: boolean }) {
@@ -433,9 +472,12 @@ function ProjectList({ session }: { session: SessionInfo }) {
 }
 
 function ProjectDetail({ id, session, onToast }: { id: string; session: SessionInfo; onToast: (message: string) => void }) {
+  const searchParams = useSearchParams();
+  const topUpOf = searchParams.get("top_up_of") ?? "";
   const [project, setProject] = useState<Row | null>(null);
   const [updates, setUpdates] = useState<Row[]>([]);
   const [funding, setFunding] = useState<Row | null>(null);
+  const [profitApplications, setProfitApplications] = useState<Row[]>([]);
   const [documentTypes, setDocumentTypes] = useState<Row[]>([]);
   const [pendingDocumentId, setPendingDocumentId] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -443,22 +485,25 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
   const [message, setMessage] = useState("");
   const [economicsFormula, setEconomicsFormula] = useState<"PRINCIPAL_PERCENT" | "PROFIT_SHARE">("PRINCIPAL_PERCENT");
   const isAdmin = can(session, "project.approve");
+  const canApplyProfit = can(session, "project.economics.manage");
   const canInvest = can(session, "investment.create");
   const canUploadProjectDocuments = can(session, "project.update") && can(session, "document.create");
   const load = useCallback(async () => {
     try {
-      const [projectData, fundingData, updatesData] = await Promise.all([
+      const [projectData, fundingData, updatesData, profitData] = await Promise.all([
         apiRequest<Row>(`projects/projects/${id}`),
         apiRequest<Row>(`projects/projects/${id}/funding`),
         apiRequest<Row[]>(`projects/projects/${id}/updates`),
+        canApplyProfit ? apiRequest<Row[]>(`projects/projects/${id}/profits`) : Promise.resolve([]),
       ]);
       setProject(projectData);
       setFunding(fundingData);
       setUpdates(updatesData);
+      setProfitApplications(profitData);
     } catch (requestError) {
       setError(requestError);
     }
-  }, [id]);
+  }, [canApplyProfit, id]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
   useEffect(() => {
     if (!canUploadProjectDocuments) return;
@@ -498,6 +543,31 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         body: { formula_type: formula, parameters, fees: { project_fee: String(form.get("project_fee") || "0") } },
       });
       onToast("Approved economics version saved. Existing participations retain their snapshots.");
+      await load();
+    } catch (requestError) {
+      setError(requestError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyProjectProfit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiRequest<Row>(`projects/projects/${id}/profits`, {
+        method: "POST",
+        body: {
+          profit_date: form.get("profit_date"),
+          total_profit: form.get("total_profit"),
+          notes: form.get("notes"),
+        },
+      });
+      formElement.reset();
+      onToast(`Profit applied to ${rowString(result, "allocations_count", "0")} confirmed participations.`);
       await load();
     } catch (requestError) {
       setError(requestError);
@@ -618,6 +688,7 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         method: "POST",
         body: {
           project: id,
+          ...(topUpOf ? { top_up_of: topUpOf } : {}),
           principal_amount: String(form.get("principal_amount")),
           payment_method: method,
           payment_reference: String(form.get("payment_reference") ?? ""),
@@ -709,6 +780,17 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         <div className="md:col-span-2"><PrimaryButton disabled={busy}>Save approved economics version</PrimaryButton></div>
       </form>
     </Panel>}
+    {canApplyProfit && <Panel title="Apply realized project profit">
+      <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Enter the distributable project profit for a date. It is allocated proportionally to confirmed participations by principal amount; later top-ups participate in future applications only.</p>
+      <form onSubmit={applyProjectProfit} className="grid gap-3 md:grid-cols-2">
+        <Field name="profit_date" label="Profit date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required />
+        <Field name="total_profit" label={`Total profit (${rowString(project, "currency", "NGN")})`} type="number" required />
+        <div className="md:col-span-2"><TextArea name="notes" label="Notes" /></div>
+        <div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Applying…" : "Allocate profit"}</PrimaryButton></div>
+      </form>
+      <h3 className="mb-2 mt-5 border-t border-[var(--line)] pt-4 text-xs font-semibold">Previous profit applications</h3>
+      {profitApplications.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Date</th><th>Total profit</th><th>Eligible principal</th><th>Participations</th><th>Reference</th></tr></thead><tbody>{profitApplications.map((application) => <tr key={rowString(application, "id")}><td>{rowString(application, "profit_date")}</td><td>{money(application.total_profit, rowString(project, "currency", "NGN"))}</td><td>{money(application.eligible_principal, rowString(project, "currency", "NGN"))}</td><td>{rowString(application, "allocations_count")}</td><td className="mono">{rowString(application, "reference")}</td></tr>)}</tbody></table></div> : <p className="text-xs text-[var(--muted)]">No project profits have been applied.</p>}
+    </Panel>}
     {isAdmin && <Panel title="Sharia metadata">
       {sharia.length > 0 && <div className="mb-4 space-y-3 border-b border-[var(--line)] pb-4 text-xs leading-5">{sharia.map((review) => <div key={rowString(review, "id")}><strong>{rowString(review, "structure_type")}</strong> · {rowString(review, "review_status")}<p>{rowString(review, "terms", "No terms recorded.")}</p>{rowString(review, "risk_disclosure", "") && <p>Risks: {rowString(review, "risk_disclosure")}</p>}<p className="text-[var(--muted)]">Reviewer: {rowString(review, "reviewer_name", "Recorded by an authorized user")} · {rowString(review, "approval_date", "No approval date")}</p></div>)}</div>}
       <form onSubmit={recordShariaMetadata} className="grid gap-3 md:grid-cols-2">
@@ -730,7 +812,10 @@ function ProjectDetail({ id, session, onToast }: { id: string; session: SessionI
         <div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Uploading…" : pendingDocumentId ? "Retry linking document" : "Upload and link document"}</PrimaryButton></div>
       </form> : canUploadProjectDocuments && status === "CLOSED" ? <p className="field-hint">Documents cannot be added to a closed project.</p> : null}
     </Panel>
-    {canInvest && status === "OPEN" && <Panel title="Participate in this project"><form onSubmit={invest} className="grid gap-3 md:grid-cols-2"><Field name="principal_amount" label="Participation amount" type="number" required /><label className="field-label">Payment method<select className="field-control" name="payment_method"><option value="PAYSTACK">Online payment</option><option value="MANUAL_TRANSFER">Manual bank transfer</option></select></label><Field name="payment_reference" label="Bank transfer reference" hint="Required for manual bank transfer. Submission remains pending until admin verification." /><div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Submitting…" : "Continue"}</PrimaryButton></div></form></Panel>}
+    {canInvest && status === "OPEN" && <Panel title={topUpOf ? "Top up this investment" : "Participate in this project"}>
+      {topUpOf && <p className="mb-4 text-xs leading-5 text-[var(--muted)]">This creates a separate linked participation. It must be payment-verified before it counts toward your invested principal.</p>}
+      <form onSubmit={invest} className="grid gap-3 md:grid-cols-2"><Field name="principal_amount" label="Participation amount" type="number" required /><label className="field-label">Payment method<select className="field-control" name="payment_method"><option value="PAYSTACK">Online payment</option><option value="MANUAL_TRANSFER">Manual bank transfer</option></select></label><Field name="payment_reference" label="Bank transfer reference" hint="Required for manual bank transfer. Submission remains pending until admin verification." /><div className="md:col-span-2"><PrimaryButton disabled={busy}>{busy ? "Submitting…" : topUpOf ? "Continue with top-up" : "Continue"}</PrimaryButton></div></form>
+    </Panel>}
     {isAdmin && ["ACTIVE", "COMPLETED", "SETTLED"].includes(status) && <Panel title="Publish field progress"><form onSubmit={postUpdate} className="grid gap-3 md:grid-cols-2"><Field name="title" label="Update title" required /><Field name="update_type" label="Update type" defaultValue="FIELD_PROGRESS" required /><div className="md:col-span-2"><TextArea name="content" label="Progress summary" required /></div><div className="md:col-span-2"><PrimaryButton disabled={busy}>Publish update</PrimaryButton></div></form></Panel>}
     <Panel title="Project updates">{updates.length ? <ul className="divide-y divide-[var(--line)]">{updates.map((update) => <li key={rowString(update, "id")} className="py-3 first:pt-0"><strong className="text-xs">{rowString(update, "title")}</strong><p className="mt-1 text-xs leading-5 text-[var(--muted)]">{rowString(update, "content")}</p><p className="mt-1 text-[10px] text-[var(--muted)]">{rowString(update, "published_at")}</p></li>)}</ul> : <p className="text-xs text-[var(--muted)]">No progress updates yet.</p>}</Panel>
   </>;
@@ -895,6 +980,118 @@ function InvestorPages({ path, session, onToast }: Props) {
   </>;
 }
 
+function GrowthChart({ months, currency }: { months: Row[]; currency: string }) {
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const values = months.map((month) => Number(month.cumulative_profit ?? 0));
+  const maximum = Math.max(1, ...values);
+  const left = 82;
+  const right = 704;
+  const top = 24;
+  const bottom = 184;
+  const xFor = (index: number) => months.length < 2
+    ? (left + right) / 2
+    : left + index * (right - left) / (months.length - 1);
+  const yFor = (value: number) => bottom - value / maximum * (bottom - top);
+  const points = values.map((value, index) => `${xFor(index)},${yFor(value)}`).join(" ");
+  const tickCount = 4;
+  const xTickIndexes = [...new Set(Array.from({ length: Math.min(6, months.length) }, (_, index) =>
+    months.length < 2 ? 0 : Math.round(index * (months.length - 1) / (Math.min(6, months.length) - 1)),
+  ))];
+  const selectedMonth = selectedIndex === null ? null : months[selectedIndex];
+  const dateLabel = (month: unknown) => {
+    if (typeof month !== "string") return String(month ?? "");
+    const date = new Date(`${month}-01T00:00:00`);
+    return Number.isNaN(date.getTime())
+      ? month
+      : new Intl.DateTimeFormat("en-NG", { month: "short", year: "numeric" }).format(date);
+  };
+
+  return <div className="mt-5 rounded-lg border border-[var(--line)] bg-[#fbfcfa] p-3">
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--muted)]">
+      <span>Cumulative actual profit</span>
+      <span aria-live="polite">{selectedMonth
+        ? `${dateLabel(selectedMonth.month)} · ${money(selectedMonth.cumulative_profit, currency)}`
+        : "Hover or focus a month to inspect its value"}</span>
+    </div>
+    <svg viewBox="0 0 740 230" role="img" aria-label={`Cumulative recorded profit by month in ${currency}`} className="h-64 w-full overflow-visible">
+      {[...Array(tickCount + 1)].map((_, index) => {
+        const value = maximum * index / tickCount;
+        const y = yFor(value);
+        return <g key={index}>
+          <line x1={left} y1={y} x2={right} y2={y} stroke="#dbe4dc" strokeWidth="1" />
+          <text x={left - 8} y={y + 3} textAnchor="end" fill="#6b7b70" fontSize="9">{money(value, currency)}</text>
+        </g>;
+      })}
+      <line x1={left} y1={top} x2={left} y2={bottom} stroke="#aab9ad" strokeWidth="1" />
+      <line x1={left} y1={bottom} x2={right} y2={bottom} stroke="#aab9ad" strokeWidth="1" />
+      <text x="16" y={(top + bottom) / 2} transform={`rotate(-90 16 ${(top + bottom) / 2})`} textAnchor="middle" fill="#52645a" fontSize="10">Profit · {currency}</text>
+      <text x={(left + right) / 2} y="226" textAnchor="middle" fill="#52645a" fontSize="10">Month</text>
+      {xTickIndexes.map((index) => <text key={String(months[index].month)} x={xFor(index)} y={bottom + 17} textAnchor="middle" fill="#6b7b70" fontSize="9">{dateLabel(months[index].month)}</text>)}
+      {points && <polyline points={points} fill="none" stroke="#34724a" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />}
+      {values.map((value, index) => {
+        const month = months[index];
+        const selected = selectedIndex === index;
+        const label = `${dateLabel(month.month)}: ${money(month.cumulative_profit, currency)} cumulative profit; ${money(month.profit_added, currency)} added`;
+        return <circle
+          key={String(month.month)}
+          cx={xFor(index)}
+          cy={yFor(value)}
+          r={selected ? 6 : 4}
+          fill={selected ? "#173f2f" : "#34724a"}
+          stroke="white"
+          strokeWidth="2"
+          tabIndex={0}
+          role="button"
+          aria-label={label}
+          onMouseEnter={() => setSelectedIndex(index)}
+          onMouseLeave={() => setSelectedIndex(null)}
+          onFocus={() => setSelectedIndex(index)}
+          onBlur={() => setSelectedIndex(null)}
+        ><title>{label}</title></circle>;
+      })}
+    </svg>
+  </div>;
+}
+
+function InvestorGrowth({ session }: { session: SessionInfo }) {
+  const [currencies, setCurrencies] = useState<Row[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ currencies: Row[] }>("investments/growth")
+      .then((result) => { if (active) setCurrencies(result.currencies ?? []); })
+      .catch((reason: unknown) => { if (active) setError(reason); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session.user.id]);
+
+  return <section className="mb-5 space-y-4">
+    {Boolean(error) && <Feedback error={error} />}
+    {loading ? <p className="py-5 text-xs text-[var(--muted)]">Loading monthly investment growth…</p>
+      : currencies.length === 0 ? <Panel title="Investment growth"><p className="text-xs text-[var(--muted)]">Verified investments and recorded project profits will appear here.</p></Panel>
+        : currencies.map((portfolio) => {
+          const currency = rowString(portfolio, "currency", "NGN");
+          const months = Array.isArray(portfolio.months) ? portfolio.months as Row[] : [];
+          return <Panel key={currency} title={`Monthly growth · ${currency}`}>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <GrowthSummary label="Funded principal" value={money(portfolio.current_principal, currency)} />
+              <GrowthSummary label="Recorded profit" value={money(portfolio.current_profit, currency)} />
+              <GrowthSummary label="Principal + profit" value={money(portfolio.portfolio_value, currency)} />
+            </div>
+            <GrowthChart months={months} currency={currency} />
+            <div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Month</th><th>Principal added</th><th>Profit applied</th><th>Cumulative principal</th><th>Cumulative profit</th><th>Total recorded value</th></tr></thead><tbody>{months.map((month) => <tr key={rowString(month, "month")}><td>{rowString(month, "month")}</td><td>{money(month.principal_added, currency)}</td><td>{money(month.profit_added, currency)}</td><td>{money(month.cumulative_principal, currency)}</td><td>{money(month.cumulative_profit, currency)}</td><td className="font-semibold">{money(month.portfolio_value, currency)}</td></tr>)}</tbody></table></div>
+            <p className="mt-3 text-[10px] leading-5 text-[var(--muted)]">Shows payment-verified principal and actual profit allocations recorded by an administrator. This is not a forecast or withdrawable cash balance.</p>
+          </Panel>;
+        })}
+  </section>;
+}
+
+function GrowthSummary({ label, value }: { label: string; value: string }) {
+  return <div className="rounded-lg bg-[#f7faf7] p-3"><span className="text-[10px] text-[var(--muted)]">{label}</span><strong className="mt-1 block text-sm">{value}</strong></div>;
+}
+
 function InvestmentsPage({ session, onToast }: Props) {
   const [investments, setInvestments] = useState<Row[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -953,7 +1150,9 @@ function InvestmentsPage({ session, onToast }: Props) {
     }
   }
 
+  const isInvestor = session.user.user_type?.toUpperCase() === "INVESTOR";
   return <><PageHeader eyebrow="Investor / Investments" title="Participation history" description="Track payment verification, project economics, ROI snapshots, receipts, and statements." /><Feedback error={error} />
+    {isInvestor && <InvestorGrowth session={session} />}
     <Panel title="Investments">{investments.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Reference</th><th>Project</th><th>Participation</th><th>Expected profit</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>{investments.map((row) => {
       const id = rowString(row, "id");
       const status = rowString(row, "status");
@@ -1050,9 +1249,12 @@ function InvestmentDetailPage({ id, session, onToast }: Props & { id: string }) 
   const canVerifyManualPayment = canConfirm && status === "PENDING" && paymentMethod === "MANUAL_TRANSFER";
   const canVerifyPaystackPayment = canConfirm && status === "PENDING" && paymentMethod === "PAYSTACK";
   const canApproveInvestment = canApprove && status === "CONFIRMED";
+  const canTopUp = session.user.user_type?.toUpperCase() === "INVESTOR"
+    && ["CONFIRMED", "APPROVED", "ACTIVE"].includes(status)
+    && rowString(investment ?? {}, "project_status") === "OPEN";
 
   return <>
-    <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<Link className="secondary-button" href="/investments">Back to investments</Link>} />
+    <PageHeader eyebrow="Investor / Investments" title="Investment details" description={investment ? `${rowString(investment, "investment_reference")} · ${rowString(investment, "project_title")}` : "Review the investment, payment, and approval status."} actions={<div className="flex flex-wrap gap-2">{canTopUp && <Link className="primary-button" href={`/projects/${rowString(investment ?? {}, "project")}?top_up_of=${id}`}>Top up this investment</Link>}<Link className="secondary-button" href="/investments">Back to investments</Link></div>} />
     <Feedback error={error} />
     {!investment && !error && <Panel title="Investment"><p className="text-xs text-[var(--muted)]">Loading investment details…</p></Panel>}
     {investment && <>
@@ -1155,15 +1357,17 @@ function WithdrawalsPage({ session, onToast }: Props) {
   const [withdrawals, setWithdrawals] = useState<Row[]>([]);
   const [investments, setInvestments] = useState<Row[]>([]);
   const [accounts, setAccounts] = useState<Row[]>([]);
+  const [bank, setBank] = useState<Bank | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = can(session, "withdrawal.approve");
+  const canCreateWithdrawal = can(session, "withdrawal.create");
   const load = useCallback(async () => {
     try {
       const [withdrawalRows, investmentRows, payoutRows] = await Promise.all([
         apiRequest<Row[]>("withdrawals/withdrawals"),
-        can(session, "withdrawal.create") ? apiRequest<Row[]>("investments/investments") : Promise.resolve([]),
-        can(session, "withdrawal.create") ? apiRequest<Row[]>("investors/payout-accounts") : Promise.resolve([]),
+        canCreateWithdrawal ? apiRequest<Row[]>("investments/investments") : Promise.resolve([]),
+        canCreateWithdrawal || isAdmin ? apiRequest<Row[]>("investors/payout-accounts") : Promise.resolve([]),
       ]);
       setWithdrawals(withdrawalRows);
       setInvestments(investmentRows);
@@ -1171,7 +1375,7 @@ function WithdrawalsPage({ session, onToast }: Props) {
     } catch (requestError) {
       setError(requestError);
     }
-  }, [session]);
+  }, [canCreateWithdrawal, isAdmin]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   async function createAccount(event: FormEvent<HTMLFormElement>) {
@@ -1182,6 +1386,7 @@ function WithdrawalsPage({ session, onToast }: Props) {
     try {
       await apiRequest("investors/payout-accounts", { method: "POST", body: Object.fromEntries(form.entries()) });
       event.currentTarget.reset();
+      setBank(null);
       onToast("Payout account saved. An administrator must verify it before withdrawal requests can use it.");
       await load();
     } catch (requestError) {
@@ -1234,10 +1439,39 @@ function WithdrawalsPage({ session, onToast }: Props) {
     }
   }
 
+  async function reviewPayoutAccount(id: string, decision: "VERIFY" | "REJECT") {
+    const reason = decision === "REJECT"
+      ? window.prompt("Enter a reason for rejecting this payout account:")?.trim()
+      : "";
+    if (decision === "REJECT" && !reason) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`investors/payout-accounts/${id}/verify`, {
+        method: "POST",
+        body: { decision, reason },
+      });
+      onToast(decision === "VERIFY" ? "Payout account verified." : "Payout account rejected.");
+      await load();
+    } catch (requestError) {
+      setError(requestError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const investorId = investments.length ? rowString(investments[0], "investor") : "";
   return <><PageHeader eyebrow="Investor / Finance" title="Withdrawals" description="Submit partial or full withdrawal requests and follow their review and payout status." /><Feedback error={error} />
-    {!isAdmin && can(session, "withdrawal.create") && <><Panel title="Payout accounts"><form onSubmit={createAccount} className="grid gap-3 md:grid-cols-2"><Field name="bank_code" label="Bank code" required /><Field name="bank_name" label="Bank name" required /><Field name="account_number" label="Account number" required /><Field name="account_name" label="Account name" required /><label className="flex items-center gap-2 text-xs"><input type="checkbox" name="is_default" value="true" /> Set as default account</label><div><PrimaryButton disabled={busy}>Save account</PrimaryButton></div></form><div className="mt-4 divide-y divide-[var(--line)]">{accounts.map((account) => <p key={rowString(account, "id")} className="py-2 text-xs">{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")} · {rowString(account, "account_name")} · <StatePill value={account.account_name_verified ? "VERIFIED" : "PENDING"} /></p>)}</div></Panel>
+    {!isAdmin && canCreateWithdrawal && <><Panel title="Payout accounts"><form onSubmit={createAccount} className="grid gap-3 md:grid-cols-2"><BankAccountFields bank={bank} onBankChange={setBank} /><Field name="account_number" label="Account number" required /><Field name="account_name" label="Account name" required /><label className="flex items-center gap-2 text-xs"><input type="checkbox" name="is_default" value="true" /> Set as default account</label><div><PrimaryButton disabled={busy}>Save account</PrimaryButton></div></form><div className="mt-4 divide-y divide-[var(--line)]">{accounts.map((account) => <p key={rowString(account, "id")} className="py-2 text-xs">{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")} · {rowString(account, "account_name")} · <StatePill value={account.account_name_verified ? "VERIFIED" : "PENDING"} /></p>)}</div></Panel>
       <Panel title="Request a withdrawal"><form onSubmit={createWithdrawal} className="grid gap-3 md:grid-cols-2"><label className="field-label">Investment<select className="field-control" name="investment" required defaultValue=""><option value="">Select…</option>{investments.filter((item) => ["APPROVED", "ACTIVE", "SETTLED"].includes(rowString(item, "status"))).map((item) => <option key={rowString(item, "id")} value={rowString(item, "id")}>{rowString(item, "project_title")} · {rowString(item, "investment_reference")}</option>)}</select></label><Field name="amount" label="Amount" type="number" required /><label className="field-label">Withdrawal type<select className="field-control" name="type"><option value="PARTIAL">Part withdrawal</option><option value="FULL">Full withdrawal</option></select></label><label className="field-label">Verified payout account<select className="field-control" name="payout_account" required defaultValue=""><option value="">Select…</option>{accounts.filter((account) => account.account_name_verified && account.status === "ACTIVE").map((account) => <option key={rowString(account, "id")} value={rowString(account, "id")}>{rowString(account, "bank_name")} · {rowString(account, "account_number_masked")}</option>)}</select></label><div className="md:col-span-2"><PrimaryButton disabled={busy || !investorId || !accounts.some((account) => account.account_name_verified && account.status === "ACTIVE")}>Submit request</PrimaryButton></div></form><p className="mt-3 text-[10px] text-[var(--muted)]">Approval is only available after the project is completed; payout completion requires a matched completed financial transaction.</p></Panel></>}
+    {isAdmin && <Panel title="Payout account verification">
+      {accounts.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Investor</th><th>Bank account</th><th>Account name</th><th>Status</th><th>Actions</th></tr></thead><tbody>{accounts.map((account) => {
+        const id = rowString(account, "id");
+        const pending = !account.account_name_verified && rowString(account, "status") !== "REJECTED";
+        const accountStatus = account.account_name_verified ? "VERIFIED" : rowString(account, "status") === "REJECTED" ? "REJECTED" : "PENDING";
+        return <tr key={id}><td>{rowString(account, "user_name")}<br /><span className="text-[10px] text-[var(--muted)]">{rowString(account, "user_email")}</span></td><td>{rowString(account, "bank_name")} · <span className="mono">{rowString(account, "account_number")}</span></td><td>{rowString(account, "account_name")}</td><td><StatePill value={accountStatus} /></td><td>{pending ? <div className="flex gap-2"><button className="secondary-button px-2 py-1 text-[10px]" disabled={busy} onClick={() => void reviewPayoutAccount(id, "VERIFY")}>Verify</button><button className="danger-button px-2 py-1 text-[10px]" disabled={busy} onClick={() => void reviewPayoutAccount(id, "REJECT")}>Reject</button></div> : "—"}</td></tr>;
+      })}</tbody></table></div> : <p className="text-xs text-[var(--muted)]">No investor payout accounts are available for review.</p>}
+    </Panel>}
     <Panel title="Withdrawal requests">{withdrawals.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Reference</th><th>Project</th><th>Type</th><th>Amount</th><th>Status</th><th>Requested</th><th>Actions</th></tr></thead><tbody>{withdrawals.map((row) => {
       const id = rowString(row, "id");
       const state = rowString(row, "status");

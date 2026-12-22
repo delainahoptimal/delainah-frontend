@@ -1,4 +1,9 @@
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import type { NextConfig } from "next";
+
+const require = createRequire(resolve("package.json"));
+const tailwindTurbopackLoader = require.resolve("@tailwindcss/turbopack");
 
 const additionalDevOrigins = (process.env.ALLOWED_DEV_ORIGINS ?? "")
   .split(",")
@@ -19,7 +24,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     rules: {
       "./src/app/globals.css": {
-        loaders: ["@tailwindcss/turbopack"],
+        loaders: [tailwindTurbopackLoader],
         as: "*.css",
       },
     },
