@@ -95,7 +95,7 @@ function messageRows(payload: unknown): Message[] {
     if (role !== "user" && role !== "assistant" || !content) return [];
     return [{
       id: value(row, "id", "message_id") || `history-${index}`,
-      server_id: value(row, "id", "message_id") || undefined,
+      server_id: value(row, "server_id", "message_id") || undefined,
       role,
       content,
       created_at: value(row, "created_at"),
@@ -107,8 +107,17 @@ function messageRows(payload: unknown): Message[] {
 
 function supportsFeature(language: Language | undefined, feature: string) {
   if (!language?.features) return true;
-  if (Array.isArray(language.features)) return language.features.includes(feature);
-  return language.features[feature] !== false;
+  const backendFeature = {
+    voice_input: "ASR",
+    voice_output: "TTS",
+    text_input: "TEXT",
+  }[feature] ?? feature;
+  if (Array.isArray(language.features)) {
+    return language.features.includes(feature) || language.features.includes(backendFeature);
+  }
+  return language.features[feature] !== undefined
+    ? Boolean(language.features[feature])
+    : Boolean(language.features[backendFeature]);
 }
 
 function eventPayload(data: string): Row {
@@ -220,6 +229,9 @@ export default function AIAssistantPage({ session, onToast }: Props) {
   const [languageCode, setLanguageCode] = useState("");
   const [languageLoading, setLanguageLoading] = useState(true);
   const [languageError, setLanguageError] = useState("");
+  const [consentAccepted, setConsentAccepted] = useState<boolean | null>(null);
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [consentSaving, setConsentSaving] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -247,6 +259,9 @@ export default function AIAssistantPage({ session, onToast }: Props) {
   const recordingStartedRef = useRef(0);
   const streamControllerRef = useRef<AbortController | null>(null);
   const conversationLoadRef = useRef(0);
+  const voiceIdempotencyKeyRef = useRef("");
+  const voiceUploadRef = useRef<{ conversationId: string; assetId: string } | null>(null);
+  const voicePendingMessagesRef = useRef<{ userMessageId: string; assistantMessageId: string } | null>(null);
   const messageEndRef = useRef<HTMLDivElement | null>(null);
   const selectedLanguage = languages.find((language) => language.code === languageCode);
 
@@ -308,12 +323,61 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           }];
         });
         setLanguages(entries);
-        setLanguageCode((current) => entries.some((language) => language.code === current) ? current : entries[0]?.code ?? "");
+        apiRequest<{ language_code?: string | null }>("ai/languages/preference/")
+          .then((preference) => {
+            if (!active) return;
+            const preferredCode = preference.language_code;
+            setLanguageCode(
+              preferredCode && entries.some((language) => language.code === preferredCode)
+                ? preferredCode
+                : entries[0]?.code ?? "",
+            );
+          })
+          .catch((reason: unknown) => {
+            if (!active) return;
+            setLanguageCode((current) => entries.some((language) => language.code === current) ? current : entries[0]?.code ?? "");
+            setLanguageError(`Could not load saved language preference: ${errorMessage(reason)}`);
+          });
       })
       .catch((reason: unknown) => { if (active) setLanguageError(errorMessage(reason)); })
       .finally(() => { if (active) setLanguageLoading(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ version?: string; consents?: Array<{ purpose: string; accepted: boolean }> }>("ai/consent/")
+      .then((result) => {
+        if (!active) return;
+        const processingConsent = result.consents?.find((consent) => consent.purpose === "PROCESSING");
+        setConsentAccepted(processingConsent?.accepted ?? false);
+      })
+      .catch((reason: unknown) => {
+        if (active) {
+          setConsentAccepted(false);
+          setError(`Could not check AI processing consent: ${errorMessage(reason)}`);
+        }
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function updateProcessingConsent(accepted: boolean) {
+    setConsentSaving(true);
+    setError("");
+    try {
+      await apiRequest("ai/consent/", {
+        method: "POST",
+        body: { purpose: "PROCESSING", accepted },
+      });
+      setConsentAccepted(accepted);
+      setConsentChecked(false);
+      onToast(accepted ? "AI processing consent saved." : "AI processing consent withdrawn.");
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setConsentSaving(false);
+    }
+  }
 
   useEffect(() => {
     if (!canRead) return;
@@ -325,7 +389,13 @@ export default function AIAssistantPage({ session, onToast }: Props) {
         setConversations(objectRows(payload).flatMap((row) => {
           const id = value(row, "id", "conversation_id");
           if (!id) return [];
-          return [{ id, title: value(row, "title", "subject") || undefined, language_code: value(row, "language_code", "language") || undefined, updated_at: value(row, "updated_at", "created_at") || undefined }];
+          const nestedLanguage = row.language && typeof row.language === "object" ? row.language as Row : {};
+          return [{
+            id,
+            title: value(row, "title", "subject") || undefined,
+            language_code: value(row, "language_code") || value(nestedLanguage, "code") || value(row, "language") || undefined,
+            updated_at: value(row, "updated_at", "created_at") || undefined,
+          }];
         }));
       })
       .catch((reason: unknown) => { if (active) setHistoryError(errorMessage(reason)); })
@@ -434,17 +504,37 @@ export default function AIAssistantPage({ session, onToast }: Props) {
         hasAudio = true;
         updateMessage(assistantMessageId, (message) => ({ ...message, audio_error: eventText(payload, "detail", "message") || "Spoken answer is unavailable." }));
       } else if (normalized === "job.complete") {
+        const transcript = eventText(payload, "transcript");
+        if (transcript) updateMessage(userMessageId, (message) => ({ ...message, content: transcript }));
         const completeAnswer = eventText(payload, "answer", "text", "content");
         if (completeAnswer && !gotAnswer) {
           gotAnswer = true;
           answer = completeAnswer;
-          updateMessage(assistantMessageId, (message) => ({ ...message, content: completeAnswer, sources: Array.isArray(payload.sources) ? payload.sources as Row[] : message.sources }));
+          updateMessage(assistantMessageId, (message) => ({ ...message, content: completeAnswer }));
+        }
+        if (Array.isArray(payload.sources)) {
+          updateMessage(assistantMessageId, (message) => ({ ...message, sources: payload.sources as Row[] }));
         }
         finalMessageId = eventText(payload, "message_id") || finalMessageId;
         const audioUrl = eventText(payload, "audio_url");
         if (audioUrl) {
           hasAudio = true;
           updateMessage(assistantMessageId, (message) => ({ ...message, audio_url: audioUrl }));
+        }
+        const state = eventText(payload, "status").toUpperCase();
+        const userMessage = eventText(payload, "user_message");
+        if (state === "AWAITING_TRANSCRIPT_REVIEW") {
+          setNotice("Please review the transcript, correct it if needed, then use it as a new text question.");
+          updateMessage(assistantMessageId, (message) => ({
+            ...message,
+            content: "Please review the transcript above. You can use it as a new text question after correcting any mistakes.",
+          }));
+        } else if (state === "ESCALATED") {
+          setNotice(userMessage || "This question needs an agricultural reviewer. Please contact your field officer.");
+          updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage || "This question needs an agricultural reviewer. Please contact your field officer." }));
+        } else if (state === "FAILED") {
+          setError(userMessage || "The assistant could not complete this request. Please try again or contact support.");
+          updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage || "The assistant could not complete this request. Try again by text or contact support." }));
         }
         setProgress("");
       } else if (normalized === "job.failed" || normalized === "job.failure" || normalized === "provider.failed" || normalized === "provider.failure") {
@@ -478,6 +568,8 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           if (transcript) updateMessage(userMessageId, (message) => ({ ...message, content: transcript }));
           const resultMessage = status.message && typeof status.message === "object" ? status.message as Row : {};
           const answerText = value(status, "answer", "content") || value(resultMessage, "answer", "content");
+          const sources = Array.isArray(status.sources) ? status.sources : Array.isArray(resultMessage.sources) ? resultMessage.sources : null;
+          if (sources) updateMessage(assistantMessageId, (message) => ({ ...message, sources: sources as Row[] }));
           if (answerText && !gotAnswer) {
             gotAnswer = true;
             answer = answerText;
@@ -488,13 +580,22 @@ export default function AIAssistantPage({ session, onToast }: Props) {
             }));
           }
           const state = value(status, "status", "state").toUpperCase();
-          if (["COMPLETE", "COMPLETED", "SUCCEEDED", "FAILED", "CANCELLED", "ESCALATED"].includes(state)) {
+          if (["COMPLETE", "COMPLETED", "SUCCEEDED", "FAILED", "CANCELLED", "ESCALATED", "AWAITING_TRANSCRIPT_REVIEW"].includes(state)) {
             jobFinished = true;
             if (["FAILED", "CANCELLED"].includes(state)) {
-              setError(value(status, "detail", "error") || "The assistant could not complete this request.");
-              updateMessage(assistantMessageId, (message) => ({ ...message, content: "The assistant could not complete this request. Try again by text or contact support." }));
+              const userMessage = value(status, "user_message", "detail", "error") || "The assistant could not complete this request.";
+              setError(userMessage);
+              updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage }));
             }
-            if (state === "ESCALATED") setNotice(value(status, "detail", "message") || "This question needs an agricultural reviewer. Please contact your field officer.");
+            if (state === "ESCALATED") {
+              const userMessage = value(status, "user_message", "detail", "message") || "This question needs an agricultural reviewer. Please contact your field officer.";
+              setNotice(userMessage);
+              updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage }));
+            }
+            if (state === "AWAITING_TRANSCRIPT_REVIEW") {
+              setNotice("Please review the transcript, correct it if needed, then use it as a new text question.");
+              updateMessage(assistantMessageId, (message) => ({ ...message, content: "Please review the transcript above. You can use it as a new text question after correcting any mistakes." }));
+            }
             finalMessageId = value(status, "message_id") || value(resultMessage, "id") || finalMessageId;
             const audioUrl = value(status, "audio_url") || value(resultMessage, "audio_url");
             if (audioUrl) {
@@ -516,20 +617,33 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           for (let attempt = 0; attempt < 30; attempt += 1) {
             await sleep(2000, controller.signal);
             const status = await apiRequest<Row>(`ai/jobs/${encodeURIComponent(jobId)}/`);
+            const transcript = value(status, "transcript");
+            if (transcript) updateMessage(userMessageId, (message) => ({ ...message, content: transcript }));
             const resultMessage = status.message && typeof status.message === "object" ? status.message as Row : {};
             const answerText = value(status, "answer", "content") || value(resultMessage, "answer", "content");
+            const sources = Array.isArray(status.sources) ? status.sources : Array.isArray(resultMessage.sources) ? resultMessage.sources : null;
+            if (sources) updateMessage(assistantMessageId, (message) => ({ ...message, sources: sources as Row[] }));
             if (answerText && !gotAnswer) {
               gotAnswer = true;
               updateMessage(assistantMessageId, (message) => ({ ...message, content: answerText, sources: Array.isArray(status.sources) ? status.sources as Row[] : Array.isArray(resultMessage.sources) ? resultMessage.sources as Row[] : message.sources }));
             }
             const state = value(status, "status", "state").toUpperCase();
-            if (["COMPLETE", "COMPLETED", "SUCCEEDED", "FAILED", "CANCELLED", "ESCALATED"].includes(state)) {
+            if (["COMPLETE", "COMPLETED", "SUCCEEDED", "FAILED", "CANCELLED", "ESCALATED", "AWAITING_TRANSCRIPT_REVIEW"].includes(state)) {
               jobFinished = true;
               if (["FAILED", "CANCELLED"].includes(state)) {
-                setError(value(status, "detail", "error") || errorMessage(reason));
-                updateMessage(assistantMessageId, (message) => ({ ...message, content: "The assistant could not complete this request. Try again by text or contact support." }));
+                const userMessage = value(status, "user_message", "detail", "error") || errorMessage(reason);
+                setError(userMessage);
+                updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage }));
               }
-              if (state === "ESCALATED") setNotice(value(status, "detail", "message") || "This question needs an agricultural reviewer. Please contact your field officer.");
+              if (state === "ESCALATED") {
+                const userMessage = value(status, "user_message", "detail", "message") || "This question needs an agricultural reviewer. Please contact your field officer.";
+                setNotice(userMessage);
+                updateMessage(assistantMessageId, (message) => ({ ...message, content: userMessage }));
+              }
+              if (state === "AWAITING_TRANSCRIPT_REVIEW") {
+                setNotice("Please review the transcript, correct it if needed, then use it as a new text question.");
+                updateMessage(assistantMessageId, (message) => ({ ...message, content: "Please review the transcript above. You can use it as a new text question after correcting any mistakes." }));
+              }
               finalMessageId = value(status, "message_id") || value(resultMessage, "id") || finalMessageId;
               const audioUrl = value(status, "audio_url") || value(resultMessage, "audio_url");
               if (audioUrl) {
@@ -590,6 +704,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
   async function submitQuestion(text: string, deviceReference?: string) {
     if (!canCreate) throw new Error("Your account can view conversations but cannot send questions.");
     if (!languageCode) throw new Error("No enabled language is available. Contact an administrator.");
+    if (consentAccepted !== true) throw new Error("Accept AI processing consent before sending a question.");
     setError("");
     setNotice("");
     setBusy(true);
@@ -605,6 +720,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
       const result = await apiRequest<JobResponse>(`ai/conversations/${encodeURIComponent(conversationId)}/messages/text/`, {
         method: "POST",
         body: { text, language_code: languageCode, ...(deviceReference ? { device_reference: deviceReference } : {}) },
+        headers: { "Idempotency-Key": deviceReference ?? createUuid() },
       });
       await acceptResponse(result, userMessageId, assistantMessageId);
       setRefreshHistory((value) => value + 1);
@@ -621,6 +737,10 @@ export default function AIAssistantPage({ session, onToast }: Props) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || busy) return;
+    if (consentAccepted !== true) {
+      setError("Accept AI processing consent before sending or saving a question.");
+      return;
+    }
     if (!online) {
       try {
         if (!isEncryptedOfflineQueueAvailable()) throw new Error("Encrypted text queueing requires a secure HTTPS connection.");
@@ -650,6 +770,10 @@ export default function AIAssistantPage({ session, onToast }: Props) {
 
   async function sendOfflineQuestion(entry: OfflineEntry) {
     if (!online || entry.conflict || sendingOfflineId) return;
+    if (consentAccepted !== true) {
+      setError("Accept AI processing consent before sending a saved question.");
+      return;
+    }
     setSendingOfflineId(entry.device_reference);
     setBusy(true);
     setError("");
@@ -685,6 +809,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
       const result = await apiRequest<JobResponse>(`ai/conversations/${encodeURIComponent(conversationId)}/messages/text/`, {
         method: "POST",
         body: { text, language_code: code, device_reference: entry.device_reference },
+        headers: { "Idempotency-Key": entry.device_reference },
       });
       await removeOfflineEntry(entry.device_reference);
       setOfflineEntries((current) => current.filter((item) => item.device_reference !== entry.device_reference));
@@ -711,6 +836,13 @@ export default function AIAssistantPage({ session, onToast }: Props) {
   async function startRecording() {
     setRecordingError("");
     setRecordingBlob(null);
+    voiceIdempotencyKeyRef.current = "";
+    voiceUploadRef.current = null;
+    voicePendingMessagesRef.current = null;
+    if (consentAccepted !== true) {
+      setRecordingError("Accept AI processing consent before recording a question.");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setRecordingError("Voice recording is not supported in this browser. You can still ask by text.");
       return;
@@ -753,6 +885,10 @@ export default function AIAssistantPage({ session, onToast }: Props) {
 
   async function sendVoiceQuestion() {
     if (!recordingBlob || busy || !selectedLanguage) return;
+    if (consentAccepted !== true) {
+      setRecordingError("Accept AI processing consent before sending a recording.");
+      return;
+    }
     if (!supportsFeature(selectedLanguage, "voice_input")) {
       setRecordingError("Voice input is not enabled for this language. Use text or select another enabled language.");
       return;
@@ -762,41 +898,75 @@ export default function AIAssistantPage({ session, onToast }: Props) {
     setNotice("");
     setRecordingError("");
     setProgress("Preparing private audio upload…");
-    const userMessageId = createUuid();
-    const assistantMessageId = createUuid();
+    const pendingMessages = voicePendingMessagesRef.current ?? {
+      userMessageId: createUuid(),
+      assistantMessageId: createUuid(),
+    };
+    voicePendingMessagesRef.current = pendingMessages;
+    const { userMessageId, assistantMessageId } = pendingMessages;
     upsertMessage({ id: userMessageId, role: "user", voice: true, content: "Voice question — waiting for transcript…" });
     upsertMessage({ id: assistantMessageId, role: "assistant", content: "" });
     try {
-      const conversationId = activeConversationId || await createConversation(languageCode);
-      const checksum = await crypto.subtle.digest("SHA-256", await recordingBlob.arrayBuffer());
-      const checksumHex = Array.from(new Uint8Array(checksum), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      const upload = await apiRequest<Row>(`ai/conversations/${encodeURIComponent(conversationId)}/audio/upload/`, {
-        method: "POST",
-        body: {
-          mime_type: recordingBlob.type || "application/octet-stream",
-          file_size: recordingBlob.size,
-          checksum_sha256: checksumHex,
-        },
-      });
-      const uploadUrl = value(upload, "upload_url", "presigned_url");
-      const assetId = value(upload, "audio_asset_id", "asset_id", "id");
-      if (!uploadUrl || !assetId) throw new Error("The audio service did not return a signed upload URL and audio asset ID.");
-      const parsedUrl = new URL(uploadUrl, window.location.href);
-      if (!["http:", "https:"].includes(parsedUrl.protocol)) throw new Error("The audio service returned an invalid upload URL.");
-      setProgress("Uploading encrypted audio…");
-      const uploadResponse = await fetch(parsedUrl, {
-        method: "PUT",
-        headers: { "Content-Type": recordingBlob.type || "application/octet-stream" },
-        body: recordingBlob,
-        credentials: "omit",
-      });
-      if (!uploadResponse.ok) throw await readError(uploadResponse);
+      const retryUpload = voiceUploadRef.current;
+      const conversationId = retryUpload?.conversationId || activeConversationId || await createConversation(languageCode);
+      let assetId = retryUpload?.assetId;
+      if (!assetId) {
+        const checksum = await crypto.subtle.digest("SHA-256", await recordingBlob.arrayBuffer());
+        const checksumHex = Array.from(new Uint8Array(checksum), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        const mimeType = recordingBlob.type.split(";")[0].toLowerCase();
+        const extensions: Record<string, string> = {
+          "audio/webm": "webm",
+          "audio/ogg": "ogg",
+          "audio/mp4": "m4a",
+          "audio/mpeg": "mp3",
+          "audio/wav": "wav",
+          "audio/x-wav": "wav",
+        };
+        if (!extensions[mimeType]) {
+          throw new Error(`This browser recorded an unsupported audio type (${mimeType || "unknown"}). Try another browser or use text.`);
+        }
+        const upload = await apiRequest<Row>(`ai/conversations/${encodeURIComponent(conversationId)}/audio/upload/`, {
+          method: "POST",
+          body: {
+            file_name: `recording.${extensions[mimeType]}`,
+            mime_type: mimeType,
+            file_size: recordingBlob.size,
+            checksum_sha256: checksumHex,
+            duration_seconds: Math.max(1, recordingSeconds),
+          },
+        });
+        const uploadUrl = value(upload, "upload_url", "presigned_url");
+        assetId = value(upload, "audio_asset_id", "asset_id", "id");
+        if (!uploadUrl || !assetId) throw new Error("The audio service did not return a signed upload URL and audio asset ID.");
+        const parsedUrl = new URL(uploadUrl, window.location.href);
+        if (parsedUrl.protocol !== "https:") throw new Error("The audio service returned a non-HTTPS upload URL.");
+        setProgress("Uploading encrypted audio…");
+        const uploadResponse = await fetch(parsedUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": mimeType,
+            "x-amz-meta-sha256": checksumHex,
+          },
+          body: recordingBlob,
+          credentials: "omit",
+        });
+        if (!uploadResponse.ok) throw await readError(uploadResponse);
+        await apiRequest<Row>(`ai/conversations/${encodeURIComponent(conversationId)}/audio/${encodeURIComponent(assetId)}/confirm/`, {
+          method: "POST",
+          body: {},
+        });
+        voiceUploadRef.current = { conversationId, assetId };
+      }
       setProgress("Submitting voice question…");
       const result = await apiRequest<JobResponse>(`ai/conversations/${encodeURIComponent(conversationId)}/messages/voice/`, {
         method: "POST",
         body: { audio_asset_id: assetId, language_code: languageCode },
+        headers: { "Idempotency-Key": voiceIdempotencyKeyRef.current || (voiceIdempotencyKeyRef.current = createUuid()) },
       });
       await acceptResponse(result, userMessageId, assistantMessageId);
+      voiceIdempotencyKeyRef.current = "";
+      voiceUploadRef.current = null;
+      voicePendingMessagesRef.current = null;
       setRecordingBlob(null);
       setRefreshHistory((value) => value + 1);
     } catch (reason) {
@@ -869,7 +1039,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
               <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#eaf4ec] text-[var(--leaf)]"><AudioLines size={19} /></div>
               <div className="min-w-0"><div className="text-sm font-semibold">Farm assistant</div><div className="mt-0.5 truncate text-[10px] text-[var(--muted)]">{selectedLanguage ? `${selectedLanguage.native_name}${selectedLanguage.english_name ? ` · ${selectedLanguage.english_name}` : ""}` : "Select an enabled language"}</div></div>
             </div>
-            {canCreate && <button className="secondary-button" disabled={!languageCode || busy} onClick={() => {
+            {canCreate && <button className="secondary-button" disabled={!languageCode || busy || recording || Boolean(recordingBlob)} onClick={() => {
               setError("");
               setNotice("");
               void createConversation().catch((reason: unknown) => setError(errorMessage(reason)));
@@ -879,7 +1049,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           {canRead && <div className="flex gap-2 overflow-x-auto border-b border-[var(--line)] bg-[#fbfcfa] px-5 py-3">
             {historyLoading && conversations.length === 0 ? <span className="text-[10px] text-[var(--muted)]">Loading conversations…</span>
               : conversations.length === 0 ? <span className="text-[10px] text-[var(--muted)]">{historyError ? "History unavailable" : "Your conversations will appear here."}</span>
-                : conversations.slice(0, 8).map((conversation) => <button key={conversation.id} disabled={busy} onClick={() => void selectConversation(conversation)} aria-current={activeConversationId === conversation.id ? "page" : undefined} className={`max-w-52 shrink-0 rounded-lg border px-3 py-2 text-left text-[10px] disabled:cursor-not-allowed disabled:opacity-50 ${activeConversationId === conversation.id ? "border-[#adcab4] bg-[#f0f7f1] text-[var(--forest)]" : "border-[var(--line)] bg-white text-[#63746a]"}`}><span className="block truncate font-semibold">{conversation.title || "Farm question"}</span><span className="mt-1 block truncate">{conversation.language_code || "Conversation"} · {timestamp(conversation.updated_at)}</span></button>)}
+                : conversations.slice(0, 8).map((conversation) => <button key={conversation.id} disabled={busy || recording || Boolean(recordingBlob)} onClick={() => void selectConversation(conversation)} aria-current={activeConversationId === conversation.id ? "page" : undefined} className={`max-w-52 shrink-0 rounded-lg border px-3 py-2 text-left text-[10px] disabled:cursor-not-allowed disabled:opacity-50 ${activeConversationId === conversation.id ? "border-[#adcab4] bg-[#f0f7f1] text-[var(--forest)]" : "border-[var(--line)] bg-white text-[#63746a]"}`}><span className="block truncate font-semibold">{conversation.title || "Farm question"}</span><span className="mt-1 block truncate">{conversation.language_code || "Conversation"} · {timestamp(conversation.updated_at)}</span></button>)}
             {historyError && <button className="shrink-0 text-[10px] font-semibold text-[var(--leaf)] underline" onClick={() => setRefreshHistory((value) => value + 1)}>Retry history</button>}
           </div>}
 
@@ -929,7 +1099,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           </div>}
 
           {recordingBlob && <div className="border-t border-[var(--line)] bg-white px-4 py-3 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2 text-xs font-semibold"><Mic size={14} className="text-[var(--leaf)]" /> Recording ready <span className="text-[10px] font-normal text-[var(--muted)]">{Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, "0")} · {(recordingBlob.size / 1024).toFixed(0)} KB</span></div><div className="flex gap-2"><button className="secondary-button min-h-8" disabled={busy} onClick={() => setRecordingBlob(null)}><RotateCcw size={13} /> Record again</button><button className="primary-button min-h-8" disabled={busy || !activeConversationId} onClick={() => void sendVoiceQuestion()}>{busy ? "Sending…" : "Review & send"}</button></div></div>            {recordingPreviewUrl && <audio controls src={recordingPreviewUrl} className="mt-3 h-9 max-w-full" aria-label="Review recording before sending" />}<p className="mt-2 text-[10px] text-[var(--muted)]">Your recording is not queued offline. Review it before upload.</p>
+            <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2 text-xs font-semibold"><Mic size={14} className="text-[var(--leaf)]" /> Recording ready <span className="text-[10px] font-normal text-[var(--muted)]">{Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, "0")} · {(recordingBlob.size / 1024).toFixed(0)} KB</span></div><div className="flex gap-2"><button className="secondary-button min-h-8" disabled={busy} onClick={() => setRecordingBlob(null)}><RotateCcw size={13} /> Record again</button><button className="primary-button min-h-8" disabled={busy || !selectedLanguage || consentAccepted !== true} onClick={() => void sendVoiceQuestion()}>{busy ? "Sending…" : "Review & send"}</button></div></div>            {recordingPreviewUrl && <audio controls src={recordingPreviewUrl} className="mt-3 h-9 max-w-full" aria-label="Review recording before sending" />}<p className="mt-2 text-[10px] text-[var(--muted)]">Your recording is not queued offline. Review it before upload.</p>
           </div>}
 
           {showComposer ? <form onSubmit={(event) => void sendText(event)} className="border-t border-[var(--line)] bg-white p-4 sm:px-6 sm:py-4">
@@ -937,7 +1107,7 @@ export default function AIAssistantPage({ session, onToast }: Props) {
             <div className="flex items-end gap-2">
               {canRecord && <button type="button" aria-label={recording ? "Stop recording" : "Start voice recording"} title={recording ? "Stop recording" : "Start voice recording"} disabled={busy || !activeConversationId && !languageCode || Boolean(recordingBlob)} onClick={() => recording ? stopRecording() : void startRecording()} className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border ${recording ? "border-[#e8b3a7] bg-[#fff1ed] text-[#a34e3d]" : "border-[var(--line)] bg-white text-[var(--forest)] hover:bg-[#f5f8f4]"}`}>{recording ? <Square size={16} fill="currentColor" /> : <Mic size={18} />}</button>}
               <label className="min-w-0 flex-1"><span className="sr-only">Ask an agriculture question</span><textarea rows={2} value={draft} onChange={(event) => setDraft(event.target.value)} disabled={busy || recording} placeholder={recording ? `Recording ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")}…` : `Ask in ${selectedLanguage?.native_name ?? "your language"} or type your question…`} className="max-h-36 min-h-11 w-full resize-y rounded-xl border border-[var(--line)] bg-[#fbfcfa] px-3 py-3 text-xs leading-5 outline-none placeholder:text-[#9aa69d] focus:border-[#9aba9f] disabled:opacity-60" onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /></label>
-              <button type="submit" aria-label="Send question" disabled={!draft.trim() || busy || recording} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[var(--forest)] text-white hover:bg-[#20523a] disabled:cursor-not-allowed disabled:opacity-40">{busy ? <LoaderCircle size={17} className="animate-spin" /> : online ? <Send size={16} /> : <Clock3 size={16} />}</button>
+              <button type="submit" aria-label="Send question" disabled={!draft.trim() || busy || recording || consentAccepted !== true} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[var(--forest)] text-white hover:bg-[#20523a] disabled:cursor-not-allowed disabled:opacity-40">{busy ? <LoaderCircle size={17} className="animate-spin" /> : online ? <Send size={16} /> : <Clock3 size={16} />}</button>
             </div>
             <p className="mt-2 px-1 text-[9px] leading-4 text-[var(--muted)]">{recording ? "Tap stop when you are finished." : online ? "Voice is the primary way to ask. Text remains available as a fallback." : "Submitting text saves an encrypted local draft; nothing is sent until you choose Send now."}</p>
           </form> : <div className="border-t border-[var(--line)] bg-[#fbfcfa] px-5 py-4 text-xs text-[var(--muted)]">{canRead ? "You can review conversations. Ask an administrator for ai.conversation.create to send questions." : languageLoading ? "Loading enabled languages…" : "No enabled language is available for this account."}</div>}
@@ -947,13 +1117,36 @@ export default function AIAssistantPage({ session, onToast }: Props) {
           <section className="surface-panel p-5">
             <div className="eyebrow">Language</div>
             <label className="field-label mt-3">Use an enabled language
-              <select className="field-control" value={languageCode} disabled={languageLoading || !canCreate || busy || languages.length === 0} onChange={(event) => void setPreferredLanguage(event.target.value)}>
+              <select className="field-control" value={languageCode} disabled={languageLoading || !canCreate || busy || recording || Boolean(recordingBlob) || languages.length === 0} onChange={(event) => void setPreferredLanguage(event.target.value)}>
                 {languages.length === 0 && <option value="">{languageLoading ? "Loading languages…" : "No language enabled"}</option>}
                 {languages.map((language) => <option key={language.code} value={language.code}>{language.native_name}{language.english_name ? ` · ${language.english_name}` : ""}</option>)}
               </select>
             </label>
             {selectedLanguage && <p className="mt-2 text-[10px] leading-5 text-[var(--muted)]">Language readiness is managed by your organization. Only enabled options from the service are shown.</p>}
             {languageError && <button className="mt-3 text-[10px] font-semibold text-[var(--leaf)] underline" onClick={() => window.location.reload()}>Reload language options</button>}
+          </section>
+
+          <section className="surface-panel p-5">
+            <div className="flex items-center gap-2"><ShieldCheck size={16} className="text-[var(--leaf)]" /><h2 className="text-sm font-semibold">AI processing consent</h2></div>
+            <p className="mt-2 text-[11px] leading-5 text-[var(--muted)]">Your question or recording and authorized farm context may be processed by the configured AI providers to prepare an answer. This consent does not permit model training or research use.</p>
+            {consentAccepted === null
+              ? <p role="status" className="mt-3 text-[10px] text-[var(--muted)]">Checking your consent status…</p>
+              : consentAccepted
+                ? <div className="mt-3">
+                  <p role="status" className="text-[10px] font-medium text-[var(--leaf)]">Processing consent is active.</p>
+                  <button disabled={consentSaving} className="mt-2 text-[10px] font-semibold text-[#964d3e] underline disabled:opacity-50" onClick={() => void updateProcessingConsent(false)}>
+                    {consentSaving ? "Saving…" : "Withdraw consent"}
+                  </button>
+                </div>
+                : <div className="mt-3">
+                  <label className="flex items-start gap-2 text-[10px] leading-5 text-[#627269]">
+                    <input type="checkbox" className="mt-1 accent-[var(--leaf)]" checked={consentChecked} onChange={(event) => setConsentChecked(event.target.checked)} />
+                    <span>I agree to processing for this service. I can withdraw consent here; already completed processing cannot be undone.</span>
+                  </label>
+                  <button disabled={!consentChecked || consentSaving} className="primary-button mt-3 min-h-8 px-3 text-[10px] disabled:cursor-not-allowed disabled:opacity-50" onClick={() => void updateProcessingConsent(true)}>
+                    {consentSaving ? "Saving…" : "Save consent"}
+                  </button>
+                </div>}
           </section>
 
           <section className="surface-panel p-5">
