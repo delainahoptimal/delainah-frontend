@@ -19,6 +19,7 @@ import {
   Map as MapIcon,
   Menu,
   ShoppingBasket,
+  Settings2,
   ShieldCheck,
   Tags,
   Tractor,
@@ -62,7 +63,7 @@ const navItems = [
   { group: "Communication", label: "SMS campaigns", href: "/sms-campaigns", icon: Megaphone, any: ["sms_campaign.read", "sms_campaign.create"] },
   { group: "Communication", label: "Weather & alerts", href: "/weather", icon: CloudSun, any: ["weather.read", "weather_alert.create"] },
   { group: "Communication", label: "Advisories", href: "/advisories", icon: FileText, any: ["advisory.read", "advisory.create"] },
-  { group: "Communication", label: "Voice assistant", href: "/ai-assistant", icon: AudioLines, any: ["ai.conversation.read", "ai.conversation.create"] },
+  { group: "Communication", label: "Voice assistant", href: "/ai-assistant", icon: AudioLines, any: [] },
   { group: "Verification", label: "KYC review", href: "/kyc", icon: BadgeCheck, any: ["kyc.read", "kyc.create"] },
   { group: "Verification", label: "Documents", href: "/documents", icon: FileText, any: ["document.read", "document_type.read"] },
   { group: "Verification", label: "Document types", href: "/document-types", icon: FileCheck2, any: ["document_type.read"] },
@@ -72,6 +73,7 @@ const navItems = [
   { group: "Administration", label: "Users", href: "/admin/users", icon: Users, any: ["user.read"] },
   { group: "Administration", label: "Roles & scopes", href: "/admin/roles", icon: ShieldCheck, any: ["user.read"] },
   { group: "Administration", label: "Permissions", href: "/admin/permissions", icon: Activity, any: ["permission.manage", "user.read"] },
+  { group: "Administration", label: "AI assistant settings", href: "/admin/ai-assistant", icon: Settings2, any: [] },
   { group: "Administration", label: "Archive approvals", href: "/admin/archivals", icon: FileCheck2, any: ["farmer.delete_approve"] },
   { group: "Administration", label: "Operational choices", href: "/operations/catalogues", icon: ClipboardList, any: [] },
   { group: "Administration", label: "Geography data", href: "/operations/locations", icon: MapIcon, any: [] },
@@ -159,7 +161,7 @@ export default function ConsoleApp() {
     const farmerHiddenRoutes = new Set(["/farmers", "/crops", "/seasons", "/document-types"]);
     const isSuperAdmin = session.user.user_type === "SUPER_ADMIN" || session.roles.some((role) => role.code === "SUPER_ADMIN");
     const isInvestor = Boolean(session && (session.user.user_type?.toUpperCase() === "INVESTOR" || session.roles.some((role) => role.code === "INVESTOR")));
-    return navItems.filter((item) => (item.any.some((permission) => session.permissions.includes(permission)) || (isSuperAdmin && (item.href === "/service-requests" || item.href === "/operations" || item.href === "/operations/catalogues" || item.href === "/operations/locations" || ["/projects", "/investors", "/investments", "/withdrawals"].includes(item.href)))) && !(session.user.user_type === "FARMER" && farmerHiddenRoutes.has(item.href)) && !(isInvestor && item.href === "/document-types"));
+    return navItems.filter((item) => (item.href === "/ai-assistant" || item.any.some((permission) => session.permissions.includes(permission)) || (isSuperAdmin && (item.href === "/admin/ai-assistant" || item.href === "/service-requests" || item.href === "/operations" || item.href === "/operations/catalogues" || item.href === "/operations/locations" || ["/projects", "/investors", "/investments", "/withdrawals"].includes(item.href)))) && !(session.user.user_type === "FARMER" && farmerHiddenRoutes.has(item.href)) && !(isInvestor && item.href === "/document-types"));
   }, [session]);
   const navGroups = useMemo(() => {
     const groups = new Map<string, typeof availableNav>();

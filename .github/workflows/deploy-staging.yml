@@ -113,6 +113,12 @@ jobs:
             API_BASE_URL="http://127.0.0.1:8000/api/v1" NODE_ENV=production \
             /usr/bin/npm --prefix "$FRONTEND_DIR" ci --include=dev
 
+          if sudo test -d "$FRONTEND_DIR/.next"; then
+            echo "Repairing ownership of the retained Next.js build output..."
+            sudo chown -R "$SERVICE_USER:$SERVICE_USER" "$FRONTEND_DIR/.next"
+            sudo chmod -R u+rwX "$FRONTEND_DIR/.next"
+          fi
+
           echo "Building frontend..."
           sudo -u "$SERVICE_USER" -- env \
             HOME="$APP_DIR" NPM_CONFIG_CACHE="$APP_DIR/.npm" \

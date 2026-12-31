@@ -47,6 +47,10 @@ npm run build
 
 ## Automatic staging deployment
 
+The Voice Assistant navigation is available to every signed-in account; the
+backend still enforces account-owned conversation access, processing consent,
+and enabled-language/provider routes.
+
 The GitHub Actions workflow at `.github/workflows/deploy-staging.yml` deploys
 this frontend when code is pushed to the `staging` branch. It targets
 `/srv/delainah/staging/frontend`, matching `scripts/deploy.sh`, and builds the
@@ -60,7 +64,7 @@ exist. Configure these Actions secrets in this repository:
 - `SSH_PORT` optionally, defaulting to `22`.
 
 The SSH account must have non-interactive `sudo` access. The workflow preserves
-server-managed `.env.local`, `node_modules`, and `.next` during source sync,
-installs dependencies, builds the frontend, restarts only the staging frontend
-service, reloads Nginx, and checks the local frontend response. The existing
-`aws.yml` production deployment is unchanged.
+`.env.local`, `node_modules`, and `.next` during source sync, installs
+dependencies, repairs retained `.next` output permissions, builds the frontend,
+restarts only the staging frontend service, reloads Nginx, and checks the local
+frontend response. The existing `aws.yml` production deployment is unchanged.

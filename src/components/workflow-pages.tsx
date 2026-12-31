@@ -23,6 +23,7 @@ import DocumentTaxonomyPages from "@/components/document-taxonomy-pages";
 import OperationalOptionSelect from "@/components/operational-option-select";
 import { CoordinateFields } from "@/components/location-inputs";
 import AIAssistantPage from "@/components/ai-assistant-page";
+import AIAssistantConfigPage from "@/components/ai-assistant-config-page";
 
 type Row = Record<string, unknown>;
 type SessionInfo = { user: SessionUser; permissions: string[]; roles: RoleGrant[]; permissionError?: boolean };
@@ -219,8 +220,6 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
     : section === "sms-campaigns" ? "sms_campaign.read"
       : section === "weather" ? "weather.read"
         : section === "advisories" ? "advisory.read" : undefined;
-  const canReadAI = hasPermission(session, "ai.conversation.read");
-  const canCreateAI = hasPermission(session, "ai.conversation.create");
   const taxonomyPermission = section === "document-taxonomy" ? (
     hasPermission(session, "document_category.read")
       || hasPermission(session, "document_category.create")
@@ -247,9 +246,6 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   if (communicationPermission && !hasPermission(session, communicationPermission)) {
     return <Denied title={section.replaceAll("-", " ")} permission={communicationPermission} />;
   }
-  if (section === "ai-assistant" && !canReadAI && !canCreateAI) {
-    return <Denied title="Voice assistant" permission="ai.conversation.read or ai.conversation.create" />;
-  }
   if (taxonomyPermission) return <Denied title="document taxonomy" permission={taxonomyPermission} />;
   if (financingPermission) return <Denied title="financing" permission={financingPermission} />;
 
@@ -259,6 +255,10 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   if (["projects", "investors", "investments", "withdrawals"].includes(section)) return <InvestmentPages path={path} session={session} onToast={onToast} />;
   if (["notifications", "sms-campaigns", "weather", "advisories"].includes(section)) return <CommunicationPages path={path} session={session} onToast={onToast} />;
   if (section === "ai-assistant") return <AIAssistantPage session={session} onToast={onToast} />;
+  if (section === "admin" && segments[1] === "ai-assistant") {
+    if (!isSuperAdmin(session)) return <Denied title="AI assistant settings" permission="SUPER_ADMIN" />;
+    return <AIAssistantConfigPage />;
+  }
   if (section === "financing") return <FinancingPages session={session} />;
   if (section === "document-taxonomy") return <DocumentTaxonomyPages session={session} />;
   if (section === "account" && segments[1] === "password") return <PasswordChangePage onToast={onToast} />;
