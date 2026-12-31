@@ -32,10 +32,11 @@ Set `ALLOWED_DEV_ORIGINS` in `.env.local` to a comma-separated list of additiona
 - KYC creation/review, required-document checklist, masked and explicitly audited raw identifier reads, and signed document upload/download.
 - Users, role assignment/expiry, role permission/scope policy, custom permission catalogue, and document type management.
 - Farmer archive approvals, audit search, support tickets, crop/season records, and crop activity history.
+- Voice assistant frontend at `/ai-assistant`: browser recording and playback, enabled-language preferences, conversation history, streamed answers, feedback, and encrypted text-only offline retry. It expects the `/api/v1/ai/*` routes from the voice plan and is unavailable until the backend mounts them and grants the corresponding `ai.*` permissions.
 
 Offline entries are encrypted with AES-GCM and stored in IndexedDB. Supported replay uses the backend's stable `device_reference` contract. The mounted API has no conflict-resolution endpoint; a `409` remains visibly queued and is not silently overwritten.
 
-The frontend intentionally omits contract-only payments, investments, financing, global search, notification management, and other routes absent from the current backend URL configuration. Check `/api/v1/schema/` and the frontend implementation guides before adding modules.
+The frontend intentionally omits contract-only payments, investments, financing, global search, notification management, and other routes absent from the current backend URL configuration. The voice assistant is a frontend integration against the planned API contract; it does not provide AI processing or replace the required backend authorization, language readiness gates, provider integration, or audited storage. Check `/api/v1/schema/` and the frontend implementation guides before adding modules.
 
 ## Checks
 

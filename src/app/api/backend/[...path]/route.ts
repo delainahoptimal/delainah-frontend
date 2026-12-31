@@ -26,6 +26,15 @@ function responseHeaders(requestId: string, contentType: string | null) {
   return headers;
 }
 
+function proxiedResponseHeaders(requestId: string, response: Response) {
+  const headers = responseHeaders(requestId, response.headers.get("Content-Type"));
+  for (const name of ["Cache-Control", "X-Accel-Buffering"]) {
+    const value = response.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
+}
+
 function jsonError(message: string, requestId: string, status = 502) {
   return Response.json({ detail: message }, { status, headers: responseHeaders(requestId, "application/json") });
 }
@@ -92,12 +101,12 @@ async function proxy(request: NextRequest, context: RouteContext, method: ProxyM
       }
     }
 
-    const responseBody = await backendResponse.arrayBuffer();
-    const resultHeaders = responseHeaders(requestId, backendResponse.headers.get("Content-Type"));
+    const resultHeaders = proxiedResponseHeaders(requestId, backendResponse);
     const backendRequestId = backendResponse.headers.get("X-Request-ID");
     if (backendRequestId) resultHeaders.set("X-Request-ID", backendRequestId);
 
     if (isLogin && backendResponse.ok) {
+      const responseBody = await backendResponse.arrayBuffer();
       const tokenResponse = JSON.parse(new TextDecoder().decode(responseBody)) as {
         access?: string;
         refresh?: string;
@@ -128,7 +137,7 @@ async function proxy(request: NextRequest, context: RouteContext, method: ProxyM
     if (backendResponse.status === 204 || backendResponse.status === 304) {
       return new Response(null, { status: backendResponse.status, headers: resultHeaders });
     }
-    return new Response(responseBody, { status: backendResponse.status, headers: resultHeaders });
+    return new Response(backendResponse.body, { status: backendResponse.status, headers: resultHeaders });
   } catch {
     return jsonError("The API is unavailable. Check the backend connection and try again.", requestId);
   }

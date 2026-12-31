@@ -1,4 +1,4 @@
-export type OfflineKind = "service-request" | "field-report";
+export type OfflineKind = "service-request" | "field-report" | "ai-text-question";
 export type OfflineEntry = {
   device_reference: string;
   kind: OfflineKind;

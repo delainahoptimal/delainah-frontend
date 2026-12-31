@@ -22,6 +22,7 @@ import FinancingPages from "@/components/financing-pages";
 import DocumentTaxonomyPages from "@/components/document-taxonomy-pages";
 import OperationalOptionSelect from "@/components/operational-option-select";
 import { CoordinateFields } from "@/components/location-inputs";
+import AIAssistantPage from "@/components/ai-assistant-page";
 
 type Row = Record<string, unknown>;
 type SessionInfo = { user: SessionUser; permissions: string[]; roles: RoleGrant[]; permissionError?: boolean };
@@ -218,6 +219,8 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
     : section === "sms-campaigns" ? "sms_campaign.read"
       : section === "weather" ? "weather.read"
         : section === "advisories" ? "advisory.read" : undefined;
+  const canReadAI = hasPermission(session, "ai.conversation.read");
+  const canCreateAI = hasPermission(session, "ai.conversation.create");
   const taxonomyPermission = section === "document-taxonomy" ? (
     hasPermission(session, "document_category.read")
       || hasPermission(session, "document_category.create")
@@ -244,6 +247,9 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   if (communicationPermission && !hasPermission(session, communicationPermission)) {
     return <Denied title={section.replaceAll("-", " ")} permission={communicationPermission} />;
   }
+  if (section === "ai-assistant" && !canReadAI && !canCreateAI) {
+    return <Denied title="Voice assistant" permission="ai.conversation.read or ai.conversation.create" />;
+  }
   if (taxonomyPermission) return <Denied title="document taxonomy" permission={taxonomyPermission} />;
   if (financingPermission) return <Denied title="financing" permission={financingPermission} />;
 
@@ -252,6 +258,7 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
   if (section === "operations" || ["service-requests", "machinery", "produce", "procurement"].includes(section)) return <OperationsPages path={path} session={session} onToast={onToast} />;
   if (["projects", "investors", "investments", "withdrawals"].includes(section)) return <InvestmentPages path={path} session={session} onToast={onToast} />;
   if (["notifications", "sms-campaigns", "weather", "advisories"].includes(section)) return <CommunicationPages path={path} session={session} onToast={onToast} />;
+  if (section === "ai-assistant") return <AIAssistantPage session={session} onToast={onToast} />;
   if (section === "financing") return <FinancingPages session={session} />;
   if (section === "document-taxonomy") return <DocumentTaxonomyPages session={session} />;
   if (section === "account" && segments[1] === "password") return <PasswordChangePage onToast={onToast} />;
@@ -281,6 +288,7 @@ export default function WorkflowPages({ path, session, onToast, onSessionRefresh
 function OfflineSyncPage({ session, onToast }: { session: SessionInfo; onToast: (message: string) => void }) {
   const canQueueService = hasPermission(session, "service_request.create");
   const canQueueReport = hasPermission(session, "field_report.create");
+  const canQueueAI = hasPermission(session, "ai.conversation.create");
   const [online, setOnline] = useState(false);
   const [entries, setEntries] = useState<OfflineEntry[]>([]);
   const [serverEntries, setServerEntries] = useState<Row[]>([]);
@@ -306,12 +314,13 @@ function OfflineSyncPage({ session, onToast }: { session: SessionInfo; onToast: 
     let active = true;
     const available = isEncryptedOfflineQueueAvailable();
     Promise.resolve().then(() => { if (active) setEncryptedQueueAvailable(available); });
-    if (available) readOfflineEntries().then((records) => { if (active) setEntries(records); }).catch((reason: unknown) => { if (active) setSyncError(reason); });
+    if (available) readOfflineEntries().then((records) => { if (active) setEntries(records.filter((entry) => entry.kind !== "ai-text-question" || entry.payload.user_id === session.user.id)); }).catch((reason: unknown) => { if (active) setSyncError(reason); });
     return () => { active = false; };
-  }, [refresh]);
+  }, [refresh, session.user.id]);
   useEffect(() => { if (!online || !canReadSynced) return; let active = true; apiRequest<Row[]>("field-offline/service-requests").then((records) => { if (active) setServerEntries(records); }).catch((reason: unknown) => { if (active) setSyncError(reason); }); return () => { active = false; }; }, [canReadSynced, online, serverRefresh]);
 
-  if (!canQueueService && !canQueueReport) return <Denied title="Offline field sync" permission="service_request.create or field_report.create" />;
+  const syncableEntries = entries.filter((entry) => entry.kind !== "ai-text-question");
+  if (!canQueueService && !canQueueReport && !canQueueAI) return <Denied title="Offline field sync" permission="service_request.create, field_report.create, or ai.conversation.create" />;
 
   async function queue(kind: OfflineEntry["kind"], payload: Record<string, unknown>) {
     if (!isEncryptedOfflineQueueAvailable()) throw new Error("Encrypted offline storage requires HTTPS. Open this page over a secure connection to queue work.");
@@ -345,7 +354,7 @@ function OfflineSyncPage({ session, onToast }: { session: SessionInfo; onToast: 
     setBusy(true); setSyncError(null);
     try {
       for (const entry of entries) {
-        if (entry.conflict) continue;
+        if (entry.conflict || entry.kind === "ai-text-question") continue;
         const path = entry.kind === "service-request" ? "field-offline/service-requests" : "field-offline/field-reports";
         const body = entry.kind === "service-request" ? { device_reference: entry.device_reference, ...entry.payload } : { device_reference: entry.device_reference, report: entry.payload };
         try {
@@ -372,9 +381,9 @@ function OfflineSyncPage({ session, onToast }: { session: SessionInfo; onToast: 
     link.href = url; link.download = `delainah-conflict-${entry.device_reference}.json`; link.click(); URL.revokeObjectURL(url);
   }
 
-  return <>{heading("Offline field sync", "Field operations / Sync", "Queue supported service requests and field reports securely, then replay them with their original device reference.")}
+  return <>{heading("Offline field sync", "Field operations / Sync", "Queue supported field work securely. Text assistant questions are retried separately from the Voice assistant.")}
     {encryptedQueueAvailable === false && <div role="status" className="mb-5 rounded-lg border border-[#efc9c0] bg-[#fff6f3] px-4 py-3 text-xs leading-5 text-[#964d3e]">Encrypted offline storage requires HTTPS. Server-confirmed records remain available, but local queue records cannot be read or added over this HTTP connection.</div>}
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--line)] bg-white px-5 py-4"><div><div className="eyebrow">Connection</div><div className="mt-1 flex items-center gap-2 text-sm font-semibold"><span className={`h-2 w-2 rounded-full ${online ? "bg-[#55a36e]" : "bg-[var(--coral)]"}`} />{online ? "Online" : "Offline"}</div></div><div className="flex items-center gap-3"><span className="mono text-[11px] text-[var(--muted)]">{entries.length} queued</span><button disabled={!online || busy || entries.length === 0} onClick={() => void syncQueued()} className="primary-button"><RefreshCw size={14} className={busy ? "animate-spin" : ""} />{busy ? "Syncing…" : "Sync queued work"}</button></div></div>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--line)] bg-white px-5 py-4"><div><div className="eyebrow">Connection</div><div className="mt-1 flex items-center gap-2 text-sm font-semibold"><span className={`h-2 w-2 rounded-full ${online ? "bg-[#55a36e]" : "bg-[var(--coral)]"}`} />{online ? "Online" : "Offline"}</div></div><div className="flex items-center gap-3"><span className="mono text-[11px] text-[var(--muted)]">{entries.length} queued</span><button disabled={!online || busy || syncableEntries.length === 0} onClick={() => void syncQueued()} className="primary-button"><RefreshCw size={14} className={busy ? "animate-spin" : ""} />{busy ? "Syncing…" : "Sync queued work"}</button></div></div>
     {Boolean(syncError) && <div className="mb-5"><ErrorPanel error={syncError} /></div>}
     <div className="grid gap-5 xl:grid-cols-2">
       {canQueueService && <form onSubmit={saveService} className="surface-panel p-5 sm:p-6"><div className="eyebrow">Service request</div><h2 className="mt-1 text-sm font-semibold">Queue a request</h2><p className="mt-1 text-[11px] leading-5 text-[var(--muted)]">Requires a service ID and either a farmer or customer name plus phone.</p><div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -398,7 +407,7 @@ function OfflineSyncPage({ session, onToast }: { session: SessionInfo; onToast: 
         <OfflineField name="project" label="Project ID" /><OfflineField name="purpose" label="Purpose" /><OfflineField name="topic" label="Topic" /><OfflineField name="summary" label="Summary" wide /><OfflineField name="activities" label="Activities" wide /><OfflineField name="observations" label="Observations" wide /><OfflineField name="crop_condition" label="Crop condition" /><OfflineField name="progress" label="Progress" /><OfflineField name="challenges" label="Challenges" /><OfflineField name="recommendations" label="Recommendations" /><OfflineField name="next_action" label="Next action" />
       </div>{Boolean(reportError) && <div className="mt-4"><ErrorPanel error={reportError} /></div>}<button className="primary-button mt-5"><Plus size={14} /> Save report offline</button></form>}
     </div>
-    <section className="surface-panel mt-5 overflow-hidden"><div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4"><div><div className="eyebrow">Encrypted local queue</div><h2 className="mt-1 text-sm font-semibold">Pending sync</h2></div><span className="status-pill status-wait">OFFLINE DATA</span></div>{encryptedQueueAvailable === false ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">Local queue contents require a secure HTTPS connection to read.</p> : encryptedQueueAvailable === null ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">Checking encrypted storage…</p> : entries.length === 0 ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">No local records are queued.</p> : <div className="divide-y divide-[var(--line)]">{entries.map((entry) => <article key={entry.device_reference} className="p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><span className={`status-pill ${entry.conflict ? "status-bad" : "status-wait"}`}>{entry.conflict ? "CONFLICT" : "OFFLINE"}</span><span className="text-xs font-semibold">{entry.kind === "service-request" ? "Service request" : "Field report"}</span></div><div className="mono mt-2 text-[10px] text-[var(--muted)]">device_reference: {entry.device_reference}</div><div className="mt-1 text-[10px] text-[var(--muted)]">Saved {display(entry.created_at)}</div></div>{Boolean(entry.conflict) && <button className="secondary-button" onClick={() => exportConflict(entry)}>Export conflict bundle</button>}</div>{Boolean(entry.conflict) && <div className="mt-4 rounded-lg border border-[#efc9c0] bg-[#fff6f3] p-3"><div className="text-xs font-semibold text-[#964d3e]">Server reported a payload conflict</div><pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[10px] leading-5 text-[#77554f]">{JSON.stringify(entry.conflict, null, 2)}</pre><p className="mt-2 text-[10px] leading-5 text-[#964d3e]">No conflict-resolution endpoint is mounted. This item remains encrypted and queued; do not resend it with changed data.</p></div>}</article>)}</div>}</section>
+    <section className="surface-panel mt-5 overflow-hidden"><div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4"><div><div className="eyebrow">Encrypted local queue</div><h2 className="mt-1 text-sm font-semibold">Pending sync</h2></div><span className="status-pill status-wait">OFFLINE DATA</span></div>{encryptedQueueAvailable === false ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">Local queue contents require a secure HTTPS connection to read.</p> : encryptedQueueAvailable === null ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">Checking encrypted storage…</p> : entries.length === 0 ? <p className="px-5 py-8 text-center text-xs text-[var(--muted)]">No local records are queued.</p> : <div className="divide-y divide-[var(--line)]">{entries.map((entry) => <article key={entry.device_reference} className="p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><span className={`status-pill ${entry.conflict ? "status-bad" : "status-wait"}`}>{entry.conflict ? "CONFLICT" : "OFFLINE"}</span><span className="text-xs font-semibold">{entry.kind === "service-request" ? "Service request" : entry.kind === "field-report" ? "Field report" : "AI text question"}</span></div><div className="mono mt-2 text-[10px] text-[var(--muted)]">device_reference: {entry.device_reference}</div><div className="mt-1 text-[10px] text-[var(--muted)]">Saved {display(entry.created_at)}</div>{entry.kind === "ai-text-question" && <Link className="mt-2 inline-flex text-[10px] font-semibold text-[var(--leaf)] underline" href="/ai-assistant">Review or retry in Voice assistant</Link>}</div>{Boolean(entry.conflict) && entry.kind !== "ai-text-question" && <button className="secondary-button" onClick={() => exportConflict(entry)}>Export conflict bundle</button>}</div>{Boolean(entry.conflict) && <div className="mt-4 rounded-lg border border-[#efc9c0] bg-[#fff6f3] p-3"><div className="text-xs font-semibold text-[#964d3e]">Server reported a payload conflict</div>{entry.kind === "ai-text-question" ? <p className="mt-2 text-[10px] leading-5 text-[#964d3e]">This private assistant question remains encrypted. Open the Voice assistant to review it; do not resend changed text.</p> : <><pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[10px] leading-5 text-[#77554f]">{JSON.stringify(entry.conflict, null, 2)}</pre><p className="mt-2 text-[10px] leading-5 text-[#964d3e]">No conflict-resolution endpoint is mounted. This item remains encrypted and queued; do not resend it with changed data.</p></>}</div>}</article>)}</div>}</section>
     {canReadSynced && <section className="surface-panel mt-5 overflow-hidden"><div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4"><div><div className="eyebrow">Server confirmed</div><h2 className="mt-1 text-sm font-semibold">Synced service requests</h2></div><button className="icon-button" title="Refresh synced requests" aria-label="Refresh synced requests" onClick={() => setServerRefresh((value) => value + 1)}><RefreshCw size={14} /></button></div>{serverEntries.length === 0 ? <p className="px-5 py-6 text-xs text-[var(--muted)]">No confirmed offline service requests returned.</p> : <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Device reference</th><th>Request</th><th>Status</th><th>Updated</th></tr></thead><tbody>{serverEntries.map((entry, index) => <tr key={String(entry.id ?? index)}><td className="mono text-[10px]">{display(entry.device_reference)}</td><td>{display(entry.entity_id ?? entry.service_request ?? entry.entity_type)}</td><td><span className={`status-pill ${statusClass(display(entry.status))}`}>{display(entry.status)}</span></td><td>{display(entry.updated_at ?? entry.created_at)}</td></tr>)}</tbody></table></div>}</section>}
   </>;
 }
