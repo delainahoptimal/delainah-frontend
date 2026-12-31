@@ -4,6 +4,7 @@ import Image from "next/image";
 import {
   Activity,
   ArrowRight,
+  AudioLines,
   BadgeCheck,
   Bell,
   ClipboardList,
@@ -61,6 +62,7 @@ const navItems = [
   { group: "Communication", label: "SMS campaigns", href: "/sms-campaigns", icon: Megaphone, any: ["sms_campaign.read", "sms_campaign.create"] },
   { group: "Communication", label: "Weather & alerts", href: "/weather", icon: CloudSun, any: ["weather.read", "weather_alert.create"] },
   { group: "Communication", label: "Advisories", href: "/advisories", icon: FileText, any: ["advisory.read", "advisory.create"] },
+  { group: "Communication", label: "Voice assistant", href: "/ai-assistant", icon: AudioLines, any: ["ai.conversation.read", "ai.conversation.create"] },
   { group: "Verification", label: "KYC review", href: "/kyc", icon: BadgeCheck, any: ["kyc.read", "kyc.create"] },
   { group: "Verification", label: "Documents", href: "/documents", icon: FileText, any: ["document.read", "document_type.read"] },
   { group: "Verification", label: "Document types", href: "/document-types", icon: FileCheck2, any: ["document_type.read"] },
