@@ -44,3 +44,23 @@ The frontend intentionally omits contract-only payments, investments, financing,
 npm run lint
 npm run build
 ```
+
+## Automatic staging deployment
+
+The GitHub Actions workflow at `.github/workflows/deploy-staging.yml` deploys
+this frontend when code is pushed to the `staging` branch. It targets
+`/srv/delainah/staging/frontend`, matching `scripts/deploy.sh`, and builds the
+Next.js app on the VPS with the staging API at `http://127.0.0.1:8000/api/v1`.
+
+Bootstrap the VPS with `scripts/deploy.sh` first so the staging frontend
+directory, `/etc/delainah/staging-frontend.env`, domain file, and systemd unit
+exist. Configure these Actions secrets in this repository:
+
+- `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`, and `SSH_KNOWN_HOSTS`;
+- `SSH_PORT` optionally, defaulting to `22`.
+
+The SSH account must have non-interactive `sudo` access. The workflow preserves
+server-managed `.env.local`, `node_modules`, and `.next` during source sync,
+installs dependencies, builds the frontend, restarts only the staging frontend
+service, reloads Nginx, and checks the local frontend response. The existing
+`aws.yml` production deployment is unchanged.

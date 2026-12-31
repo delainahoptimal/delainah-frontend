@@ -1,0 +1,151 @@
+name: Deploy frontend to staging
+
+on:
+  push:
+    branches:
+      - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy frontend to the staging VPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+
+    steps:
+      - name: Check out frontend
+        uses: actions/checkout@v4
+
+      - name: Configure pinned SSH access
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+          test -n "$SSH_HOST" || { echo "SSH_HOST secret is required." >&2; exit 1; }
+          test -n "$SSH_USER" || { echo "SSH_USER secret is required." >&2; exit 1; }
+          test -n "$SSH_PRIVATE_KEY" || { echo "SSH_PRIVATE_KEY secret is required." >&2; exit 1; }
+          test -n "$SSH_KNOWN_HOSTS" || { echo "SSH_KNOWN_HOSTS secret is required to pin the VPS host key." >&2; exit 1; }
+          [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "SSH_PORT must be a TCP port number." >&2; exit 1; }
+          (( SSH_PORT >= 1 && SSH_PORT <= 65535 )) || { echo "SSH_PORT is out of range." >&2; exit 1; }
+
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/deploy_key"
+          chmod 0644 "$HOME/.ssh/known_hosts"
+
+      - name: Transfer frontend source to the staging VPS
+        env:
+          DEPLOY_TMP: /tmp/delainah-staging-frontend-${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+          ssh -i "$HOME/.ssh/deploy_key" -p "$SSH_PORT" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" "mkdir -p '$DEPLOY_TMP'"
+
+          rsync -az --delete \
+            --exclude='/.env.local' \
+            --exclude='/node_modules/' \
+            --exclude='/.next/' \
+            --exclude='/.git/' \
+            --exclude='/.github/' \
+            -e "ssh -i $HOME/.ssh/deploy_key -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            ./ "$SSH_USER@$SSH_HOST:$DEPLOY_TMP/"
+
+      - name: Build and restart staging frontend
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+          ssh -i "$HOME/.ssh/deploy_key" -p "$SSH_PORT" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" "DEPLOY_SHA='$DEPLOY_SHA' bash -s" <<'REMOTE'
+          set -Eeuo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40,64}$ ]] || { echo "Invalid deploy revision." >&2; exit 1; }
+          sudo -n true || {
+            echo "SSH_USER must have non-interactive sudo privileges for deployment." >&2
+            exit 1
+          }
+
+          APP_DIR="/srv/delainah/staging"
+          FRONTEND_DIR="$APP_DIR/frontend"
+          SERVICE_USER="staging"
+          DEPLOY_TMP="/tmp/delainah-staging-frontend-$DEPLOY_SHA"
+          SERVICE="delainah-staging-frontend.service"
+          trap 'rm -rf -- "$DEPLOY_TMP"' EXIT
+
+          sudo test -f /etc/delainah/staging-frontend.env || {
+            echo "Missing /etc/delainah/staging-frontend.env; bootstrap the VPS first." >&2
+            exit 1
+          }
+          sudo test -s /etc/delainah/staging-frontend.domain || {
+            echo "Missing /etc/delainah/staging-frontend.domain; bootstrap the VPS first." >&2
+            exit 1
+          }
+          sudo test -x "$FRONTEND_DIR" || {
+            echo "Missing staging frontend directory; run the VPS bootstrap first." >&2
+            exit 1
+          }
+
+          echo "Syncing revision $DEPLOY_SHA to $FRONTEND_DIR..."
+          sudo rsync -a --delete --chown="$SERVICE_USER:$SERVICE_USER" \
+            --exclude='/.env.local' \
+            --exclude='/node_modules/' \
+            --exclude='/.next/' \
+            --exclude='/.git/' \
+            --exclude='/.github/' \
+            "$DEPLOY_TMP/" "$FRONTEND_DIR/"
+
+          echo "Installing frontend dependencies..."
+          sudo -u "$SERVICE_USER" -- env \
+            HOME="$APP_DIR" NPM_CONFIG_CACHE="$APP_DIR/.npm" \
+            API_BASE_URL="http://127.0.0.1:8000/api/v1" NODE_ENV=production \
+            /usr/bin/npm --prefix "$FRONTEND_DIR" ci --include=dev
+
+          echo "Building frontend..."
+          sudo -u "$SERVICE_USER" -- env \
+            HOME="$APP_DIR" NPM_CONFIG_CACHE="$APP_DIR/.npm" \
+            API_BASE_URL="http://127.0.0.1:8000/api/v1" NODE_ENV=production \
+            /usr/bin/npm --prefix "$FRONTEND_DIR" run build
+          sudo test -s "$FRONTEND_DIR/.next/BUILD_ID" || {
+            echo "Frontend build did not produce .next/BUILD_ID." >&2
+            exit 1
+          }
+
+          echo "Restarting staging frontend..."
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now "$SERVICE"
+          sudo systemctl restart "$SERVICE"
+          sudo nginx -t
+          sudo systemctl reload nginx.service
+
+          FRONTEND_DOMAIN="$(sudo cat /etc/delainah/staging-frontend.domain)"
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl --fail --silent --show-error --output /dev/null \
+              -H "Host: $FRONTEND_DOMAIN" \
+              "http://127.0.0.1:3000/"; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            sudo systemctl --no-pager --full status "$SERVICE" || true
+            echo "Staging frontend did not become ready; inspect its systemd journal." >&2
+            exit 1
+          fi
+
+          echo "Staging frontend deployment $DEPLOY_SHA completed successfully."
+          REMOTE
